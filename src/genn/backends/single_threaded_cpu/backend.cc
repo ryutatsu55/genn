@@ -124,7 +124,7 @@ void genKernelIteration(EnvironmentExternalBase &env, G &g, size_t numKernelDims
         {
             // Loop through this kernel dimensions
             const std::string idxVar = "k" + std::to_string(depth);
-            env.print("for(unsigned int " + idxVar + " = 0; " + idxVar + " < " + getKernelSize(g, depth) + "; " + idxVar + "++)");
+            env.print("for(unsigned int " + idxVar + " = 0; " + idxVar + " < $(_kernel_size_" + std::to_string(depth) +  "); " + idxVar + "++)");
             {
                 CodeStream::Scope b(env.getStream());
                 EnvironmentGroupMergedField<G> loopEnv(env, g);
@@ -1208,6 +1208,11 @@ void Backend::genInit(CodeStream &os, FileStreamCreator, ModelSpecMerged &modelM
                                         const std::string iStr = std::to_string(i);
                                         kernelInitEnv.add(Type::Uint32.addConst(), "id_kernel_" + iStr, "idKernel" + iStr,
                                                         {kernelInitEnv.addInitialiser("const unsigned int idKernel" + iStr + " = $(" + std::to_string(i + 1) + ");")});
+
+                                        // Add kernel size to environment
+                                        kernelInitEnv.addField(Type::Uint32.addConst(), "_kernel_size_" + iStr, 
+                                                               Type::Uint32, "kernelSize" + iStr,
+                                                               [i](const auto &g, size_t) { return g.getKernelSize().at(i); });
                                     }
 
                                     // Call handler to initialize variables
