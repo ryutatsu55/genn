@@ -202,9 +202,10 @@ bool NeuronGroup::isPrevSpikeEventTimeRequired() const
 //----------------------------------------------------------------------------
 bool NeuronGroup::isTrueSpikeRequired() const
 {
-    // If any OUTGOING synapse groups require presynaptic spikes, return true
+    // If any OUTGOING synapse groups require presynaptic spikes (including the per-synapse arrival
+    // mechanism, which reads the source spike queue), return true
     if(std::any_of(getOutSyn().cbegin(), getOutSyn().cend(),
-                   [](SynapseGroupInternal *sg){ return sg->isPreSpikeRequired(); }))
+                   [](SynapseGroupInternal *sg){ return sg->isPreSpikeRequired() || sg->isPreArrivalRequired(); }))
     {
         return true;
     }
