@@ -207,7 +207,14 @@ SNN_sim 用 GeNN fork(5.4.0) に、**per-synapse 不均一遅延の「到着時�
     完全一致（te+d+1, GeNN の最小1step規約）。**decision 48（電流と重み更新の到着step一致）を実機で確認**。
     テスト: scratchpad/test_arrival.py（到着dispatch）, test_arrival2.py（電流一致）。
   - 注: GeNN 規約により最小1step（axonalDelaySteps=0 でも +1）。d=0→te+1。電流も同じなので整合。
-- **[未] reset / st_pre_axon の実機確認 ＋ GPU（nvcc backends/cuda）＋ akita 検証**。
+- **[済] reset / st_pre_axon の CPU 実機確認（2026-07-07）**（tests/per_synapse_arrival/）:
+  - `test_reset.py`: step0 発火→未到着のうちに `reset_arrival_state()`→以降 t_arr 全て -1（偽到着なし）。**PASS**。
+  - `test_stpreaxon.py`: learn-post 内で `$(st_pre_axon)` が per-synapse 到着時刻(=t_arr=[1,2,3,4])と一致。**PASS**。
+    （注: learn-post の `t` は GeNN 規約で post 発火の +1 step。`dt = t - st_pre_axon` の絶対値はその分ずれるが、
+    st_pre_axon 自体は正しい到着時刻。st_pre も同じ規約なので相対タイミングは正しい。）
+  - 4テスト（arrival dispatch / 電流一致 / reset / st_pre_axon）すべて PASS。CPU backend で機構完成。
+- **[未] GPU（nvcc backends/cuda）ビルド ＋ akita 実機検証**（CUDA 環境要, [[cuda_backend_wsl_fix]]）。
+  SNN_sim 側 TODO: simulator.reset() に `reset_arrival_state()`、custom_Akita の learn-post を `st_pre_axon` へ。
 
 ### ビルド確認済みコマンド（CPU codegen チェックポイント）
 ```
