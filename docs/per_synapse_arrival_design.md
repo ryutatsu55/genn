@@ -213,8 +213,18 @@ SNN_sim 用 GeNN fork(5.4.0) に、**per-synapse 不均一遅延の「到着時�
     （注: learn-post の `t` は GeNN 規約で post 発火の +1 step。`dt = t - st_pre_axon` の絶対値はその分ずれるが、
     st_pre_axon 自体は正しい到着時刻。st_pre も同じ規約なので相対タイミングは正しい。）
   - 4テスト（arrival dispatch / 電流一致 / reset / st_pre_axon）すべて PASS。CPU backend で機構完成。
-- **[未] GPU（nvcc backends/cuda）ビルド ＋ akita 実機検証**（CUDA 環境要, [[cuda_backend_wsl_fix]]）。
-  SNN_sim 側 TODO: simulator.reset() に `reset_arrival_state()`、custom_Akita の learn-post を `st_pre_axon` へ。
+- **[済] SNN_sim 統合 ＋ CPU 実機検証（2026-07-07, SNN_sim 側は未コミット＝作業ツリー保持）**：
+  - `simulator.reset()` に `self.model.reset_arrival_state()` 追加。
+  - `custom_Akita.py`: `_trace_dc_syn`/`_nearest_dc_syn`（delay_corrected/nearest の非軸索）を
+    **毎ステップ syn_dynamics ポーリング → event-driven `pre_arrival_syn_code` に置換**。
+    trace は decay-on-read（前回到着 st_pre_axon から今回まで減衰 +1.0）、LTP は post 発火時に
+    st_pre_axon まで減衰して適用。`+1.0 手補正` 削除。snippet に `pre_arrival_syn_code`＋
+    `arrival_delay_var="d"` を配線。legacy/axonal パスは不変。
+  - **検証: test/core/STDPtest/test_multi_spike.py で E-STDP/I-STDP 各5シナリオ 全PASS**
+    （dw を到着時刻ベース全ペア和リファレンスと突合, 誤差~1e-17）。
+    特に **Scenario E: Δt=0（到着と post 発火が同時）PASS** = decision 3「+1.0 手補正不要化」実機成立。
+- **[未] GPU（nvcc backends/cuda）ビルド ＋ akita 本実験（長時間 SOC スイープ）での検証**
+  （CUDA 環境要, [[cuda_backend_wsl_fix]]）。CPU で機構・数式・統合は検証済み。
 
 ### ビルド確認済みコマンド（CPU codegen チェックポイント）
 ```
