@@ -223,8 +223,16 @@ SNN_sim 用 GeNN fork(5.4.0) に、**per-synapse 不均一遅延の「到着時�
   - **検証: test/core/STDPtest/test_multi_spike.py で E-STDP/I-STDP 各5シナリオ 全PASS**
     （dw を到着時刻ベース全ペア和リファレンスと突合, 誤差~1e-17）。
     特に **Scenario E: Δt=0（到着と post 発火が同時）PASS** = decision 3「+1.0 手補正不要化」実機成立。
-- **[未] GPU（nvcc backends/cuda）ビルド ＋ akita 本実験（長時間 SOC スイープ）での検証**
-  （CUDA 環境要, [[cuda_backend_wsl_fix]]）。CPU で機構・数式・統合は検証済み。
+- **[済] GPU（CUDA backend）ビルド ＋ 検証（2026-07-07, CUDA 13.2）**：
+  `CUDA_PATH=/usr/local/cuda pip install -e .` でビルド。実行時 `LD_LIBRARY_PATH=/usr/lib/wsl/lib`
+  （[[cuda_backend_wsl_fix]]）。
+  - **GPU 固有バグ修正**: `NeuronGroup::isTrueSpikeRequired()` が `isPreSpikeRequired` のみ判定し
+    arrival-only ソースが真スパイクを出さず、GPU 到着カーネルが空キューを読んで到着ゼロ
+    （CPU は別経路で記録され偶然動作）。`isPreArrivalRequired()` を追加して修正（commit 2d569cdc0）。
+  - **検証: tests/per_synapse_arrival 4テスト＋test_multi_spike.py の akita E/I-STDP 10シナリオ,
+    GPU でも全PASS**（dw 誤差~1e-17, Δt=0 含む）。**CPU/GPU 両バックエンドで機構・数式・統合を確認**。
+- **[未（任意）] akita 本実験（長時間 SOC スイープ）での挙動確認** — 機構は検証済み。旧 delay_corrected
+  との数値一致は test_multi_spike で担保済みだが、長時間 SOC ダイナミクスの再現は本番実験で確認推奨。
 
 ### ビルド確認済みコマンド（CPU codegen チェックポイント）
 ```
