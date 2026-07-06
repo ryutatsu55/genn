@@ -242,3 +242,36 @@ cd /home/tanii/genn && make genn -j && make single_threaded_cpu_backend -j   # �
 ### 再ビルド
 - C++ 編集後: `pip install -e /home/tanii/genn --no-build-isolation`（CLAUDE.md 参照）。
   Python プロセス再起動要。CUDA は `CUDA_PATH` ＋ WSL ドライバ LD パス（[[cuda_backend_wsl_fix]]）。
+
+## 改善余地・既知の制約（実測にもとづく, 2026-07-07）
+
+実測(SNN_sim/docs/gpu_vs_cpu.md「実装後の実測」)で判明した性能特性と改善余地。数値は 100n/9.9k syn,
+400n/160k syn, RTX 5070 Ti/WSL2/CUDA13.2, bench_akita develop レート。
+
+- **実測サマリ**: 新 dc(event-driven) は CPU 100n=11.4µs/step(旧 syn_dynamics 48.6 の ~4.3×高速, axonal 10.9 並)。
+  **GPU 100n=40.8µs/step で旧 dc(33.5)より悪化**。GPU はスケール平坦(100n 40.8→400n 46.5µs, syn 16×で1.14×)。CPU は準線形(11.4→44.4)。crossover ~400n。
+
+1. **GPU 小規模の占有率不足（C-a の本質的限界, 最大の改善余地）**：到着カーネルの並列度は
+   `getNumSynapseArrivalThreads = num_pre`（発火ソースニューロン数）どまり。100n=100スレッド=数warp で
+   GPU 占有率が低く、旧 syn_dynamics(num_pre×rowStride=9,900スレッド, 全シナプス並列)に負ける。
+   - **対策A（小改修）**: threads-per-spike 導入。PreSpan の `getNumThreadsPerSpike` と同様、1スパイクの
+     fanout(=遅延k範囲の走査)を複数スレッドで分割。`getNumSynapseArrivalThreads` を num_pre×T にし、
+     カーネル内で `thread = id % T` を fanout ループの stride に使う。並列度 T倍で GPU 占有率改善。
+   - **対策B（設計済みの本命 = 未決C の C-b）**: 発火×遅延の到着シナプスを prefix-sum でフラットな
+     ワークリスト化→スレッドへ均等割当。シナプス粒度の並列度で GPU が平坦・高占有に。準備パス(scan)の
+     追加launchぶん小規模では損だが、大規模/GPUで最有利。設計 decision 10 で既に想定。
+2. **毎 k のループと冗長global read**：各スレッドが k=0..maxD-1 を走査し毎回 `srcSpkCnt[slot]` を読む。
+   maxD が大きいと無駄。slot カウンタのシェアド化・早期 break・warp 単位のスパイク先読みで軽減可（効果は限定的）。
+3. **WSL2 の per-step 起動 floor（原理的制約）**：100n では GPU の per-step 起動 floor(~20µs+)が支配的で、
+   到着カーネルを完全最適化しても axonal+GPU(22.9µs)未満にはならず、CPU(11.4µs)には勝てない。
+   → **小規模では GPU 側最適化の投資対効果が原理的に低い**（ネイティブLinuxなら floor が下がり状況改善）。
+4. **電流と重み更新の二重スキャン（大改造の余地）**：presynaptic(current=addToPostDelay)と arrival が
+   別々にソーススパイクを走査。到着時に電流も配送する統合案（dendritic ring と presynaptic kernel を削減）
+   は launch/走査を減らせる可能性があるが、addToPost の到着時投与への作り替えを要する大改造。
+
+**戦略的判断（backend 切替 vs genn 改善）**：
+- 現行 akita(100n) は **CPU が既に最善(11.4µs, 72h 8.2h)** で、GPU をどれだけ直しても per-step floor で
+  CPU に勝てない → **今は「実験規模で CPU/GPU 切替」が正解**（≤~400n→CPU, 大規模→GPU。crossover ~400n）。
+  100n 研究に対して genn 改善(1A/1B)は**無益**（floor 律速）。
+- **genn 改善(threads-per-spike / C-b)は「大規模ネットを GPU で回すのがボトルネックになったら」の投資**。
+  そのときは 1A(小改修) をまず試し、足りなければ 1B(C-b) へ。小規模研究のためではない。
