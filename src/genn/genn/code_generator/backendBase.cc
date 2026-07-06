@@ -377,6 +377,15 @@ void buildStandardSynapseEnvironment(const BackendBase &backend, EnvironmentGrou
          env.add(Uint32.addConst(), "_post_batch_den_delay_offset", "postBatchDenDelayOffset",
                 {env.addInitialiser("const unsigned int postBatchDenDelayOffset = $(_post_batch_offset) * " + std::to_string(maxDendriticDelayTimesteps) + ";")});
     }
+
+    // If this synapse group uses the per-synapse arrival mechanism, expose the GeNN-managed per-synapse
+    // arrival spike times so that $(st_pre_axon) resolves. This is needed both by the arrival kernel
+    // (which writes it) and by the postsynaptic learn-post code (which reads it for Δt against the true
+    // per-synapse arrival time rather than st_pre's per-neuron axonal value).
+    if(!Utils::areTokensEmpty(env.getGroup().getArchetype().getWUInitialiser().getPreArrivalSynCodeTokens())) {
+        env.addField(env.getGroup().getTimeType().createPointer(), "_arr_st", "arrST",
+                     [](const auto &runtime, const auto &sg, size_t) { return runtime.getArray(sg, "arrST"); });
+    }
 }
 //--------------------------------------------------------------------------
 template<typename G>
@@ -628,11 +637,9 @@ void BackendBase::buildStandardEnvironment(EnvironmentGroupMergedField<SynapseAr
     // _arr_perm[n * rowStride + i] gives the in-row column position of the i-th synapse in delay-sorted order
     env.addField(Uint32.createPointer(), "_arr_perm", "arrPerm",
                  [](const auto &runtime, const auto &sg, size_t) { return runtime.getArray(sg, "arrPerm"); });
-    // _arr_st[synapse] holds the last arrival time of a presynaptic spike at that synapse (GeNN-managed spike-time)
-    env.addField(env.getGroup().getTimeType().createPointer(), "_arr_st", "arrST",
-                 [](const auto &runtime, const auto &sg, size_t) { return runtime.getArray(sg, "arrST"); });
+    // _arr_st (per-synapse arrival spike time) is added by buildStandardSynapseEnvironment above.
 
-    // Maximum per-synapse arrival delay (in timesteps): the arrival kernel loops k = 1..maxArrivalDelay
+    // Maximum per-synapse arrival delay (in timesteps): the arrival kernel loops k = 0..maxArrivalDelay-1
     env.addField(Uint32.addConst(), "_max_arrival_delay",
                  Uint32, "maxArrivalDelay",
                  [](const SynapseGroupInternal &sg, size_t) { return sg.getMaxDendriticDelayTimesteps(); });

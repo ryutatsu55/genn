@@ -188,9 +188,12 @@ SNN_sim 用 GeNN fork(5.4.0) に、**per-synapse 不均一遅延の「到着時�
   `SpkCnt` を 0 クリア（前トライアル末尾スパイクの偽到着防止）＋ `arrST` を負センチネルへ戻して device へ push。
   spkQuePtr は relative offset のみ効くため未リセットで可（全 slot の cnt=0 で偽到着は起きない）。
   **SNN_sim 側 TODO**: `simulator.reset()` から `self.model.reset_arrival_state()` を呼ぶ。libgenn.a フル make 通過。
-- **[未] st_pre_axon の learn-post 側露出**：`$(st_pre_axon)` を **postsynaptic(learn-post) merged group でも**
-  読めるよう、postsynaptic 環境に `_arr_st` フィールドを追加（現状は arrival group のみ露出）。
-  akita の LTP 側が st_pre_axon を使うなら必須。
+- **[済] st_pre_axon の learn-post 側露出（2026-07-06）**：`_arr_st` フィールドを共有
+  `buildStandardSynapseEnvironment`（Pre/Post/Dynamics 共通）に arrival tokens 非空ガードで移動。
+  → postsynaptic(learn-post) merged group でも `$(st_pre_axon)` が解決可能に（`id_syn` は remap の
+  synAddress として学習カーネル内で利用可能, arrival カーネルの id_syn と同じ per-synapse arrST を index）。
+  arrival overload からは重複削除。akita の `post_spike_syn_code`（`dt = t - st_pre`）を
+  `st_pre_axon` に置換すれば per-synapse 遅延で正しい Δt になる。libgenn.a＋CPU backend フル make 通過。
 - **[未] GPU 実機ビルド/テスト**：`src/genn/backends/cuda`（nvcc）＋pygenn 再ビルド＋akita 実機検証。
 
 ### ビルド確認済みコマンド（CPU codegen チェックポイント）
