@@ -810,6 +810,43 @@ void Runtime::buildArrivalStructures()
     }
 }
 //----------------------------------------------------------------------------
+void Runtime::resetArrivalState()
+{
+    for(const auto &s : getModel().getSynapseGroups()) {
+        const auto &sg = s.second;
+        if(Utils::areTokensEmpty(sg.getWUInitialiser().getPreArrivalSynCodeTokens())) {
+            continue;
+        }
+
+        // Clear the source spike queue so trailing spikes from the previous trial cannot produce
+        // false arrivals during the first maxDelay steps of the new trial
+        ArrayBase *srcSpkCnt = getFusedSrcSpikeArray(sg, "SpkCnt");
+        if(m_Backend.get().isArrayDeviceObjectRequired()) {
+            srcSpkCnt->memsetDeviceObject(0);
+        }
+        else {
+            srcSpkCnt->memsetHostPointer(0);
+        }
+
+        // Reset per-synapse arrival spike times to the negative sentinel
+        ArrayBase *arrSTArr = getArray(sg, "arrST");
+        const size_t numArrST = (size_t)sg.getSrcNeuronGroup()->getNumNeurons()
+                                * m_Backend.get().getSynapticMatrixRowStride(sg)
+                                * getModel().getBatchSize();
+        if(arrSTArr->getType().getValue().size == 8) {
+            double *arrST = arrSTArr->getHostPointer<double>();
+            std::fill(arrST, arrST + numArrST, std::numeric_limits<double>::lowest());
+        }
+        else {
+            float *arrST = arrSTArr->getHostPointer<float>();
+            std::fill(arrST, arrST + numArrST, std::numeric_limits<float>::lowest());
+        }
+        arrSTArr->pushToDevice();
+
+        LOGD_RUNTIME << "Reset arrival state for synapse group '" << s.first << "'";
+    }
+}
+//----------------------------------------------------------------------------
 void Runtime::stepTime()
 {
    m_StepTime(m_Timestep, m_NumRecordingTimesteps.value_or(0));

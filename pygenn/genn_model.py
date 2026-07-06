@@ -821,6 +821,20 @@ class GeNNModel(ModelSpec):
 
         self._runtime.step_time()
     
+    def reset_arrival_state(self):
+        """Reset the per-synapse spike-arrival mechanism's transient state for a fresh trial.
+
+        Clears the source spike queues of arrival-enabled synapse groups (so trailing spikes
+        from the previous trial cannot produce false arrivals in the first maxDelay steps) and
+        resets the per-synapse arrival spike times to a negative sentinel. Call from a trial
+        reset that also rewinds ``timestep``. No-op if no synapse group uses
+        ``pre_arrival_syn_code``.
+        """
+        if not self._loaded:
+            raise Exception("GeNN model has to be loaded before resetting arrival state")
+
+        self._runtime.reset_arrival_state()
+
     def custom_update(self, name: str):
         """Perform custom update
 
@@ -831,7 +845,7 @@ class GeNNModel(ModelSpec):
         """
         if not self._loaded:
             raise Exception("GeNN model has to be loaded before performing custom update")
-            
+
         self._runtime.custom_update(name)
    
 

@@ -306,6 +306,13 @@ public:
     //! Simulate one timestep
     void stepTime();
 
+    //! Reset the per-synapse arrival mechanism's transient state for a fresh trial.
+    /*! Clears the source spike queues of arrival-enabled synapse groups (so trailing spikes from the
+        previous trial cannot produce false arrivals in the first maxDelay steps) and resets the
+        per-synapse arrival spike times (arrST) to a negative sentinel. Call from the host reset that
+        also rewinds the timestep. No-op if the model has no arrival-enabled synapse groups. */
+    void resetArrivalState();
+
     //! Perform named custom update
     void customUpdate(const std::string &name);
 

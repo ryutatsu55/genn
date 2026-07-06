@@ -78,6 +78,7 @@ PYBIND11_MODULE(_runtime, m)
         .def("initialize", &Runtime::initialize)
         .def("initialize_sparse", &Runtime::initializeSparse)
         .def("step_time", &Runtime::stepTime)
+        .def("reset_arrival_state", &Runtime::resetArrivalState)
         .def("custom_update", &Runtime::customUpdate)
 
         .def("get_delay_pointer", &Runtime::getDelayPointer)

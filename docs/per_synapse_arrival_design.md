@@ -183,8 +183,11 @@ SNN_sim 用 GeNN fork(5.4.0) に、**per-synapse 不均一遅延の「到着時�
   - **制約**: device-init 接続（初期化カーネルで接続生成）には未対応（host に ind/d が無いため）。SNN_sim は
     `set_sparse_connections`＝host-init なので OK。device-init 対応は将来必要になれば pull 後に構築。
   - libgenn.a ＋ CPU backend フル make 通過。
-- **[未] reset API（decision E）**：source spike queue クリア（srcSpkCnt=0, spkQuePtr=0）＋ `arrST` 負センチネル。
-  SNN_sim `simulator.reset()` から呼ぶ。
+- **[済] reset API（decision E, 2026-07-06）**：`Runtime::resetArrivalState()`（pygenn:
+  `runtime.reset_arrival_state()` / `GeNNModel.reset_arrival_state()`）。arrival 群ごとに fused source
+  `SpkCnt` を 0 クリア（前トライアル末尾スパイクの偽到着防止）＋ `arrST` を負センチネルへ戻して device へ push。
+  spkQuePtr は relative offset のみ効くため未リセットで可（全 slot の cnt=0 で偽到着は起きない）。
+  **SNN_sim 側 TODO**: `simulator.reset()` から `self.model.reset_arrival_state()` を呼ぶ。libgenn.a フル make 通過。
 - **[未] st_pre_axon の learn-post 側露出**：`$(st_pre_axon)` を **postsynaptic(learn-post) merged group でも**
   読めるよう、postsynaptic 環境に `_arr_st` フィールドを追加（現状は arrival group のみ露出）。
   akita の LTP 側が st_pre_axon を使うなら必須。
