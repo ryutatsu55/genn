@@ -896,13 +896,15 @@ void BackendSIMT::genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpe
             // This thread processes the "spike"-th entry of whichever queue slot we read below
             groupEnv.printLine("const unsigned int spike = $(id);");
 
-            // Loop over per-synapse delays: k step-old spikes arrive this timestep at delay-k synapses
-            groupEnv.getStream() << "for(unsigned int k = 1; k <= " << groupEnv["_max_arrival_delay"] << "; k++)";
+            // Loop over per-synapse delays d = k (0-based): spikes emitted k timesteps ago arrive this
+            // timestep at synapses whose delay == k. Arrival step = emission + d, matching the dendritic
+            // delay current delivery (offset k into the source spike queue).
+            groupEnv.getStream() << "for(unsigned int k = 0; k < " << groupEnv["_max_arrival_delay"] << "; k++)";
             {
                 CodeStream::Scope bk(groupEnv.getStream());
                 EnvironmentGroupMergedField<SynapseArrivalGroupMerged> kEnv(groupEnv, sg);
 
-                // Queue slot k timesteps in the past
+                // Queue slot k timesteps in the past (k == 0 is the current timestep's slot)
                 kEnv.printLine("const unsigned int arrivalSlot = ((*$(_src_spk_que_ptr)) + " + std::to_string(numSrcDelaySlots)
                                + " - k) % " + std::to_string(numSrcDelaySlots) + ";");
 
@@ -923,9 +925,10 @@ void BackendSIMT::genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpe
                     kEnv.printLine("const unsigned int preInd = $(_src_spk)[arrivalSpkOffset + spike];");
 
                     // Range of delay-sorted synapses in row preInd that have delay == k
+                    // (arrOffset[base + j] = number of synapses in the row with delay < j)
                     kEnv.printLine("const unsigned int arrOffBase = preInd * ($(_max_arrival_delay) + 1);");
-                    kEnv.printLine("const unsigned int arrStart = $(_arr_offset)[arrOffBase + (k - 1)];");
-                    kEnv.printLine("const unsigned int arrEnd = $(_arr_offset)[arrOffBase + k];");
+                    kEnv.printLine("const unsigned int arrStart = $(_arr_offset)[arrOffBase + k];");
+                    kEnv.printLine("const unsigned int arrEnd = $(_arr_offset)[arrOffBase + k + 1];");
 
                     kEnv.getStream() << "for(unsigned int i = arrStart; i < arrEnd; i++)";
                     {

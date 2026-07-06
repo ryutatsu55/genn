@@ -175,11 +175,14 @@ SNN_sim 用 GeNN fork(5.4.0) に、**per-synapse 不均一遅延の「到着時�
   - runtime.cc：SPARSE ＋ arrival tokens 非空時に `arrOffset`(numPre*(maxD+1))/`arrPerm`(numPre*rowStride)/
     `arrST`(numPre*rowStride*batch, 時刻型) を HOST_DEVICE 確保。
 
-- **[未] 案B ランタイム構築（次の作業, 最大の残リスク）**：
-  - `arrPerm`/`arrOffset` を **接続確定＋`d`(arrival_delay_var)取得後にホスト構築**：各 pre 行を `d` 昇順ソート→
-    列位置を arrPerm に、遅延別累積カウントを arrOffset に。host-init 接続前提（device-init 接続なら要別対応）。
-    → `Runtime` にビルダ関数、init 完了後に一度呼ぶ。
-  - `arrST` を負センチネル(`-TIME_MAX`)初期化。
+- **[済] 案B ランタイム構築（host-init 接続前提, 2026-07-06）**：`Runtime::buildArrivalStructures()` を
+  `initializeSparse()` 末尾で呼ぶ。各 arrival 群につき host の rowLength/ind/`d`(arrival_delay_var) を読み、
+  counting sort で各 pre 行を `d` 昇順に並べ `arrPerm`(列内indexの並べ替え)＋`arrOffset[j]=count(d<j)` を構築、
+  `arrST` を負センチネル(float/double lowest)初期化し device へ push。`d` は **0-based**（arrival=te+d, decision 48
+  と整合）。カーネルは `k=0..maxD-1`, slot t-k, 範囲 `[arrOffset[base+k], arrOffset[base+k+1])`。
+  - **制約**: device-init 接続（初期化カーネルで接続生成）には未対応（host に ind/d が無いため）。SNN_sim は
+    `set_sparse_connections`＝host-init なので OK。device-init 対応は将来必要になれば pull 後に構築。
+  - libgenn.a ＋ CPU backend フル make 通過。
 - **[未] reset API（decision E）**：source spike queue クリア（srcSpkCnt=0, spkQuePtr=0）＋ `arrST` 負センチネル。
   SNN_sim `simulator.reset()` から呼ぶ。
 - **[未] st_pre_axon の learn-post 側露出**：`$(st_pre_axon)` を **postsynaptic(learn-post) merged group でも**

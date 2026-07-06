@@ -428,8 +428,13 @@ private:
 
     void createArray(ArrayMap &groupArrays, const std::string &varName, const Type::ResolvedType &type, 
                      size_t count, VarLocation location, bool uninitialized = false, unsigned int logIndent = 1);
-    void createDynamicParamDestinations(std::unordered_map<std::string, std::pair<Type::ResolvedType, MergedDynamicFieldDestinations>> &destinations, 
+    void createDynamicParamDestinations(std::unordered_map<std::string, std::pair<Type::ResolvedType, MergedDynamicFieldDestinations>> &destinations,
                                         const std::string &paramName, const Type::ResolvedType &type, unsigned int logIndent = 1);
+
+    //! Build the delay-sorted per-synapse arrival dispatch structures (arrPerm/arrOffset) on the host
+    //! from each arrival-enabled synapse group's host connectivity and arrival-delay variable, and
+    //! initialise arrST to a negative sentinel. Called at the end of initializeSparse().
+    void buildArrivalStructures();
     BatchEventArray getRecordedEvents(unsigned int numNeurons, ArrayBase *array) const;
 
     void writeRecordedEvents(unsigned int numNeurons, ArrayBase *array, const std::string &path) const;

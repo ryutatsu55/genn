@@ -1,8 +1,11 @@
 #include "runtime/runtime.h"
 
 // Standard C++ includes
+#include <algorithm>
 #include <fstream>
+#include <limits>
 #include <unordered_set>
+#include <vector>
 
 // PLOG includes
 #include <plog/Log.h>
@@ -699,6 +702,112 @@ void Runtime::initializeSparse()
     pushUninitialized(m_CustomConnectivityUpdateArrays);
 
     m_InitializeSparse();
+
+    // Build the per-synapse arrival dispatch structures now that host connectivity and the arrival
+    // delay variable are populated
+    buildArrivalStructures();
+}
+//----------------------------------------------------------------------------
+void Runtime::buildArrivalStructures()
+{
+    // Helper to read the i-th element of a host integer array (of arbitrary width) as a uint32
+    auto readUint = [](const ArrayBase *array, size_t i) -> uint32_t
+    {
+        const std::byte *ptr = array->getHostPointer() + (i * array->getType().getValue().size);
+        switch(array->getType().getValue().size) {
+            case 1: return static_cast<uint32_t>(*reinterpret_cast<const uint8_t*>(ptr));
+            case 2: return static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(ptr));
+            case 4: return *reinterpret_cast<const uint32_t*>(ptr);
+            case 8: return static_cast<uint32_t>(*reinterpret_cast<const uint64_t*>(ptr));
+            default: throw std::runtime_error("Unsupported integer width in arrival delay/index array");
+        }
+    };
+
+    for(const auto &s : getModel().getSynapseGroups()) {
+        const auto &sg = s.second;
+        if(Utils::areTokensEmpty(sg.getWUInitialiser().getPreArrivalSynCodeTokens())) {
+            continue;
+        }
+        if(!(sg.getMatrixType() & SynapseMatrixConnectivity::SPARSE)) {
+            throw std::runtime_error("Synapse group '" + s.first + "' uses the per-synapse arrival mechanism, which requires SPARSE connectivity");
+        }
+
+        const std::string delayVarName = sg.getWUInitialiser().getSnippet()->getArrivalDelayVar();
+        if(delayVarName.empty()) {
+            throw std::runtime_error("Synapse group '" + s.first + "' uses pre_arrival_syn_code but no arrival_delay_var was specified");
+        }
+
+        const unsigned int maxArrivalDelay = sg.getMaxDendriticDelayTimesteps();
+        const size_t numPre = sg.getSrcNeuronGroup()->getNumNeurons();
+        const size_t rowStride = m_Backend.get().getSynapticMatrixRowStride(sg);
+        const unsigned int batchSize = getModel().getBatchSize();
+
+        const ArrayBase *rowLengthArr = getArray(sg, "rowLength");
+        const ArrayBase *indArr = getArray(sg, "ind");
+        const ArrayBase *delayArr = getArray(sg, delayVarName);
+        ArrayBase *arrOffsetArr = getArray(sg, "arrOffset");
+        ArrayBase *arrPermArr = getArray(sg, "arrPerm");
+        ArrayBase *arrSTArr = getArray(sg, "arrST");
+
+        const uint32_t *rowLength = rowLengthArr->getHostPointer<uint32_t>();
+        uint32_t *arrOffset = arrOffsetArr->getHostPointer<uint32_t>();
+        uint32_t *arrPerm = arrPermArr->getHostPointer<uint32_t>();
+
+        // Build the delay-sorted permutation and cumulative offset table for each presynaptic row
+        for(size_t n = 0; n < numPre; n++) {
+            const uint32_t rl = rowLength[n];
+            const size_t offBase = n * (maxArrivalDelay + 1);
+            const size_t rowBase = n * rowStride;
+
+            // Count synapses per delay value in this row (counting sort)
+            std::vector<uint32_t> count(maxArrivalDelay, 0);
+            for(uint32_t i = 0; i < rl; i++) {
+                const uint32_t d = readUint(delayArr, rowBase + i);
+                if(d >= maxArrivalDelay) {
+                    throw std::runtime_error("Arrival delay value " + std::to_string(d) + " in synapse group '" + s.first
+                                             + "' exceeds maxDendriticDelayTimesteps-1 (" + std::to_string(maxArrivalDelay - 1) + ")");
+                }
+                count[d]++;
+            }
+
+            // Cumulative offsets: arrOffset[offBase + j] = number of synapses in the row with delay < j
+            arrOffset[offBase] = 0;
+            for(unsigned int j = 0; j < maxArrivalDelay; j++) {
+                arrOffset[offBase + j + 1] = arrOffset[offBase + j] + count[j];
+            }
+
+            // Scatter the in-row column positions into delay-sorted order (stable within a delay)
+            std::vector<uint32_t> cursor(maxArrivalDelay);
+            for(unsigned int j = 0; j < maxArrivalDelay; j++) {
+                cursor[j] = arrOffset[offBase + j];
+            }
+            for(uint32_t i = 0; i < rl; i++) {
+                const uint32_t d = readUint(delayArr, rowBase + i);
+                arrPerm[rowBase + cursor[d]] = i;
+                cursor[d]++;
+            }
+            // (void) indArr here; ind is read in-kernel via arrPerm to resolve id_post
+            (void)indArr;
+        }
+
+        // Initialise arrST to a negative sentinel (no prior arrival)
+        const size_t numArrST = numPre * rowStride * batchSize;
+        if(arrSTArr->getType().getValue().size == 8) {
+            double *arrST = arrSTArr->getHostPointer<double>();
+            std::fill(arrST, arrST + numArrST, std::numeric_limits<double>::lowest());
+        }
+        else {
+            float *arrST = arrSTArr->getHostPointer<float>();
+            std::fill(arrST, arrST + numArrST, std::numeric_limits<float>::lowest());
+        }
+
+        // Push the freshly-built host structures to the device
+        arrOffsetArr->pushToDevice();
+        arrPermArr->pushToDevice();
+        arrSTArr->pushToDevice();
+
+        LOGD_RUNTIME << "Built arrival dispatch structures for synapse group '" << s.first << "'";
+    }
 }
 //----------------------------------------------------------------------------
 void Runtime::stepTime()

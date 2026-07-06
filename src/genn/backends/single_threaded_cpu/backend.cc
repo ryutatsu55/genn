@@ -575,8 +575,8 @@ void Backend::genSynapseUpdate(CodeStream &os, FileStreamCreator, ModelSpecMerge
 
                         const unsigned int numSrcDelaySlots = s.getArchetype().getSrcNeuronGroup()->getNumDelaySlots();
 
-                        // Loop over per-synapse delays
-                        groupEnv.print("for(unsigned int k = 1; k <= $(_max_arrival_delay); k++)");
+                        // Loop over per-synapse delays d = k (0-based); k == 0 is the current timestep's slot
+                        groupEnv.print("for(unsigned int k = 0; k < $(_max_arrival_delay); k++)");
                         {
                             CodeStream::Scope bk(groupEnv.getStream());
                             EnvironmentGroupMergedField<SynapseArrivalGroupMerged> kEnv(groupEnv, s);
@@ -590,8 +590,8 @@ void Backend::genSynapseUpdate(CodeStream &os, FileStreamCreator, ModelSpecMerge
                                 CodeStream::Scope bs(kEnv.getStream());
                                 kEnv.printLine("const unsigned int preInd = $(_src_spk)[(arrivalSlot * $(num_pre)) + spike];");
                                 kEnv.printLine("const unsigned int arrOffBase = preInd * ($(_max_arrival_delay) + 1);");
-                                kEnv.printLine("const unsigned int arrStart = $(_arr_offset)[arrOffBase + (k - 1)];");
-                                kEnv.printLine("const unsigned int arrEnd = $(_arr_offset)[arrOffBase + k];");
+                                kEnv.printLine("const unsigned int arrStart = $(_arr_offset)[arrOffBase + k];");
+                                kEnv.printLine("const unsigned int arrEnd = $(_arr_offset)[arrOffBase + k + 1];");
 
                                 kEnv.getStream() << "for(unsigned int i = arrStart; i < arrEnd; i++)";
                                 {
