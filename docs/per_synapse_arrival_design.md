@@ -1,0 +1,197 @@
+# per-synapse 到着時刻イベント STDP：GeNN ネイティブ実装 設計書（実装着手可能）
+
+SNN_sim 用 GeNN fork(5.4.0) に、**per-synapse 不均一遅延の「到着時刻」にイベント駆動で走る
+重み更新機構**をネイティブ追加する設計。**未決 A〜F すべて確定・touch-point 検証済み ＝
+実装着手可能**。関連: `CLAUDE.md`, `/home/tanii/kuroki/SNN_sim/docs/gpu_vs_cpu.md`。
+
+## 目的・スコープ
+
+- **純粋な機能追加**。既存の `synapse_dynamics_code` は削除しない。
+- pre スパイクが per-synapse 遅延 `d` 経過後に各シナプスへ到着した瞬間に、per-synapse で
+  重み更新コードを走らせる。to be used for 到着時刻基準の LTD＋trace 更新。
+- あわせて、到着時刻を保持する spike-time 量 `st_pre_axon` を GeNN 管理で提供する。
+
+## 確定事項（decision log）
+
+1. **機構は「到着イベント」方式（厳密）** — 毎ステップ全シナプス走査(syn_dynamics ポーリング)
+   ではなく、到着した分だけ処理。複数 in-flight でも厳密。
+2. **データ構造は D-2（spike queue 再利用＋遅延ソート行）** — 新規 per-synapse キューを作らず、
+   GeNN 既存のソースニューロン spike queue（過去 maxDelay step の発火ニューロン記録、
+   容量 num_neurons/slot で有界）を読む。各 presynaptic 行を遅延でソートし、遅延別オフセット表で
+   「遅延=k のシナプス範囲」を引く。
+   - メモリ有界（num_neurons×maxDelay＋既存接続サイズ）。オーバーフロー原理的に無し。
+   - **新スケジューリング builtin は不要**（spike queue は GeNN が既に populate 済み）。
+   - 却下案: D-1(per-slot シナプス index メールボックス, cap オーバーフロー risk),
+     密 num_syn×maxDelay リングバッファ(O(N_syn)/step＋大メモリ)。
+3. **`st_pre_axon` は GeNN 管理（`st_pre` と同格）** — ユーザが pre_arrival_syn_code 内で
+   `st_pre_axon=t` と書く案は、到着と post 発火が同一 step の時に learn-post が見るか否かが
+   カーネル順序依存になり Δt=0 が壊れる。よって GeNN が専用 spike-time 配列として管理し、
+   更新順序を一意に定義、`prev_st_pre_axon` も持ち、`$(st_pre_axon)` を substitution 露出。
+   （現状 custom_Akita.py delay_corrected の「Δt=0 手補正 +1.0」を不要化する）
+4. **`pre_arrival_syn_code`（新 WU コード列）** — 到着 step に per-synapse 実行。用途は LTD＋trace。
+   参照可能: `st_post`(per-neuron), per-synapse WU 変数, `t`(=到着時刻)。この範囲で足りる
+   (ユーザ確認済み)。`st_pre` はその瞬間 emission+axonal 値なので到着時刻には `t` を使う。
+5. **遅延は静的（build/init 時確定）** — D-2 は行を遅延ソートするため、`d` はシミュレーション中に
+   変化しない前提。（現状 custom_Akita の d は uint8 WU 変数で不変なので整合）
+6. **到着カーネルの挿入位置 = Postsynaptic(learn-post) の直前**。毎 step の順序:
+   `neuronUpdate → DenDelayUpdate → SynapseDynamics → Presynaptic → 【updateSynapseArrival】→ Postsynaptic`
+   （起動シーケンス: backendCUDAHIP.cc:555-588）。これにより同一 step の pre 到着↔post 発火で:
+   到着カーネル(LTD側)は `st_post`(neuronUpdate 済)を、learn-post(LTP側)は直前に書かれた
+   `st_pre_axon` を見る → **両側が Δt=0 を観測**。
+7. **Δt=0 のタイブレークはモデルの不等号に委ねる**（GeNN はハードコードせず順序保証のみ）。
+   現状 akita の「LTD が `dt>0`・LTP が `dt>=0` ＝ Δt=0 は LTP のみ」を踏襲。
+   → **custom_Akita.py delay_corrected の Δt=0 手補正(+1.0)が不要化**（本機構の主目的の一つ）。
+
+### D-2 副産物の簡略化
+- **新リングポインタ不要**: spike queue を offset k で読むだけ。ptr 回転は neuronUpdate が担当。
+- **スケジューリング builtin 不要**: spike queue は GeNN が既に populate 済み。
+- **電流と重み更新の到着 step が一致**: denDelay 電流 te+d、到着カーネル spike queue offset k=d → te+d。
+
+8. **宣言要否の原則**: GeNN 自身がその変数の「値」を使って自前処理（ソート/スケジュール/インデックス）
+   する場合のみ宣言が要る。→ **`d`(遅延)のみ要宣言**。`w`(重み)・trace 等は GeNN が値を解釈せず
+   ユーザコードが渡す/使うだけの「ただのデータ」なので宣言不要。`st_pre_axon` は GeNN が書くので所有。
+9. **未決B 確定：遅延ソートは「実体不動＋置換配列」方式**。行の ind/w/d/… は動かさず、
+   `_arr_perm[numPre*rowStride]`(各行を遅延昇順に並べた列位置リスト)＋
+   `_arr_offset[numPre*(maxDelay+1)]`(neuron n の遅延=k の範囲開始)を追加。既存 `remap`
+   (runtime.cc:388-391, 列アクセス用の置換配列)と同型。init の接続確定後フェーズで構築。
+   遅延値は **`SET_ARRIVAL_DELAY_VAR("d")`(B1)** で指定した WU 変数から得る
+   (pygenn は `create_weight_update_model(..., arrival_delay_var="d")`)。
+10. **未決C 確定：GPU 並列は C-a(初版)**。presynaptic(PreSpan)流用＋外側に k=1..maxDelay ループ。
+   実装最短・カーネル起動少で **小規模(akita 100n)では最速**(WSL2 起動 floor を増やさない)。
+   C-b(prefix-sum でフラット化ワークリスト→均等割当)は負荷分散が良く**大規模/バーストで有利**だが
+   準備パス追加で小規模では損 → 大規模化して必要になったら移行。CPU backend は自明(並列不要)。
+
+11. **未決D 確定：st_pre_axon の格納**。使い勝手は st_pre と同一だが**格納は per-synapse 必須**
+   （到着時刻がシナプス毎に違うため）。
+   - GeNN 所有の per-synapse 内部配列 `_arr_st[numPre*rowStride]`(時刻型=double, batch 対応, id_syn index)。
+     到着機構が有効なとき **GeNN が自動生成**（ユーザ SET_VARS 宣言ではない）。
+   - `$(st_pre_axon)` を substitution 露出。中身は `_arr_st[id_syn]` を直接読むだけ（軸索補正不要）。
+   - 更新は到着カーネル内(learn-post 前): `prev = cur; cur = t;`
+   - `prev_st_pre_axon` は**参照時のみ確保**の任意提供（custom_Akita は trace 型で初版不要）。
+   - init/reset は負センチネル(`-TIME_MAX`)。メモリ主コストは numSyn×8byte(+prev)。
+
+12. **未決E 確定：reset / merged / batch / fused**。
+   - **reset（D-2 特有の要件）**: D-2 は生のスパイクキューを読むため、reset で
+     **ソーススパイクキューを 0 クリア（srcSpkCnt=0, spkQuePtr=0）**しないと前トライアル末尾の
+     スパイクが新トライアル最初の maxDelay step で偽到着を生む。加えて `_arr_st`/prev を負センチネルへ。
+     → **GeNN 側の reset API として用意**（SNN_sim 直接ゼロ埋めでなく）。
+   - **merged group**: 新 `SynapseArrivalGroupMerged` を `SynapseDynamicsGroupMerged` と同型に。
+     `_arr_perm`/`_arr_offset`/`_arr_st` は merged struct フィールド。
+   - **batching**: `_arr_st` は per-batch（numPre*rowStride*batchSize）。`_arr_perm`/`_arr_offset` は
+     接続構造＝batch 共通で非 batch。
+   - **fused pre**: presynaptic update と同じ fused spike 配列（getFusedSpike）を使う。
+
+## アーキテクチャ（新規ピース）
+
+| # | 部品 | 役割 | 実装の土台（source anchor）|
+|---|---|---|---|
+| P1 | 新コード列 `pre_arrival_syn_code` | 到着 step に per-synapse 実行 | `weightUpdateModels.h`(SET_*_CODE, getters), `weightUpdateModels.cc`(tokenize/hash), `synapseUpdateGroupMerged.cc`(applySynapseSubstitutions) |
+| P2 | 遅延ソート接続＋遅延別オフセット表 | 「遅延=k のシナプス範囲」を引く | sparse connectivity(row_length/ind), init 時に構築 |
+| P3 | 到着カーネル `updateSynapseArrival` | 毎 step、過去 slot×遅延から到着分のみ処理 | presynaptic update のスパイク走査(`PostSpan::genUpdate`, presynapticUpdateStrategySIMT.cc:225-) と slot 計算(`preDelaySlot`, backendBase.cc:304-316)を一般化 |
+| P4 | `st_pre_axon` / `prev_st_pre_axon` 管理 | 到着時に GeNN が更新、substitution 露出 | `st_pre` 実装(synapseUpdateGroupMerged.cc:115-131)を per-synapse 化。per-synapse 格納 |
+
+- 電流配送は既存 dendritic delay(`addToPostDelay`/`_den_delay`)そのまま流用。
+- spike queue 深さは `checkNumDelaySlots(maxDelay)` で確保（dendritic delay と同じ, synapseGroup.cc:552）。
+
+## 到着カーネルの動作（D-2, delay-major）
+
+各 step `t`、遅延 `k = 1..maxDelay` について:
+1. spike queue の slot「`t-k`（＝k step 前）」を読む（`preDelaySlot` を k で計算）。
+2. そのスロットの発火ニューロン各々について、遅延ソート済み行の**遅延=k の連続範囲**を
+   オフセット表で引き、その範囲のシナプスに `pre_arrival_syn_code` を実行、`st_pre_axon=t` を書く。
+- 走査量 = Σ_k (k step 前の発火数 × 遅延k の fanout) = 今 step の実到着数（＋ maxDelay 個の
+  slot カウンタ確認）。
+
+## 実装 touch-point（synapse_dynamics を端から端まで trace して検証済み）
+
+`synapse_dynamics_code`（自前カーネル＋merged group を持つ最も近い既存機能）の配管を全 trace。
+行番号は fork(/home/tanii/genn) 現状。
+
+### A. コード列 `pre_arrival_syn_code` 配管（案A＝受け皿）
+- `include/genn/genn/weightUpdateModels.h`: `SET_PRE_ARRIVAL_SYN_CODE` マクロ(:16 付近)／
+  `getPreArrivalSynCode()` getter(:63 付近)／token メンバ `m_PreArrivalSynCodeTokens`(:209)／
+  `getPreArrivalSynCodeTokens()`(:188)
+- `src/genn/genn/weightUpdateModels.cc`: `scanCode` で tokenize(:168)／`getHashDigest` に
+  `updateHash(getPreArrivalSynCode())`(:29)
+- `pygenn/src/genn.cc`: トランポリン `PYBIND11_OVERRIDE_NAME("get_pre_arrival_syn_code")`(:211 付近)／
+  `WRAP_NS_METHOD("get_pre_arrival_syn_code", ...)`(:943 付近)
+- `pygenn/genn_model.py`: `create_weight_update_model` の kwarg `pre_arrival_syn_code`(:1297)／
+  `body["get_pre_arrival_syn_code"]=...`(:1540)／docstring
+
+### B. `arrival_delay_var` 指定（B1）
+- `weightUpdateModels.h`: `SET_ARRIVAL_DELAY_VAR("d")` マクロ＋`getArrivalDelayVar()` getter(hash 対象)
+- `weightUpdateModels.cc`: `getHashDigest` へ追加
+- `genn.cc`: `WRAP_NS_METHOD("get_arrival_delay_var", ...)`
+- `genn_model.py`: kwarg `arrival_delay_var="d"` ＋ body マッピング
+
+### C. 到着カーネル＋merged group（案B＝引き金）
+- `synapseUpdateGroupMerged.h/.cc`: 新 `SynapseArrivalGroupMerged`（`SynapseDynamicsGroupMerged` と
+  同型）。`generateSynapseUpdate` で `applySynapseSubstitutions(...getPreArrivalSynCodeTokens()...)`
+  (:470 の synapse dynamics パターン)
+- `modelSpecMerged.h/.cc`: メンバ `m_MergedSynapseArrivalGroups`＋getter(:60,418)／`createMergedGroups`
+  を条件 `!areTokensEmpty(getPreArrivalSynCodeTokens())` で登録(:32-33)／`genMergedSynapseArrivalGroups`
+  (:206)／struct gen(:185)／host push(:213)
+- `synapseGroup.cc`: 「到着カーネル要」判定(:355 の synapse dynamics 判定に倣う)／hash(:1231)／
+  ソース neuron の `checkNumDelaySlots(maxArrivalDelay)`(:552)
+- `backendSIMT.h/.cc`: kernel enum `KernelSynapseArrivalUpdate`(:29)／KernelNames
+  `"updateSynapseArrivalKernel"`(:40)／`genSynapseArrivalKernel`(:805 の synapse dynamics に倣う。
+  中身は **C-a＝外側 k=1..maxDelay ループ＋PreSpan 流のスパイク走査**, presynapticUpdateStrategySIMT.cc:225)／
+  `getNumSynapseArrivalThreads`(:812)
+- `backendCUDAHIP.cc`: カーネル定義 emit(:504 の postsynaptic に倣う)／**起動を Postsynaptic の
+  直前に挿入**(:583 付近, decision 6 の順序)／merged struct 定義・push(:588+)
+- `backendSingleThreadedCPU.cc`: CPU 版（直列 k→spike→遅延k範囲。並列不要）
+
+### D. データ構造（P2/P4）
+- `runtime.cc`: `_arr_perm`(numPre*rowStride)・`_arr_offset`(numPre*(maxDelay+1))・
+  `_arr_st`(numPre*rowStride*batch, 時刻型)(+prev 任意) を確保（:362 の rowLength/ind、:366、
+  remap/colLength 確保に倣う）
+- init: `_arr_perm`/`_arr_offset` を**接続確定後**に `arrival_delay_var` から構築
+  （remap 構築が前例。remap フィールド定義 backendBase.cc:251、sparse init で populate）
+- `applySynapseSubstitutions` に `$(st_pre_axon)`（`_arr_st[id_syn]` 直読、軸索補正なし）追加
+- merged group struct に `_arr_perm`/`_arr_offset`/`_arr_st` フィールド追加
+
+### E. reset
+- `runtime.cc`＋pygenn: **ソーススパイクキュー(srcSpkCnt=0, spkQuePtr=0)クリア API**＋
+  `_arr_st`/prev を負センチネルへ。SNN_sim の `simulator.reset()` から呼ぶ。
+
+## 実装進捗
+
+- **[済] 案A：`pre_arrival_syn_code` 配管**（weightUpdateModels.h/.cc, genn.cc, genn_model.py）。
+- **[済] B1：`arrival_delay_var` 配管**（weightUpdateModels.h/.cc, genn.cc, genn_model.py。hash 対象）。
+- **[済] 案B コード生成レイヤ一式（libgenn.a ＋ CPU backend フル make 通過, 2026-07-06）**：
+  - 新 merged group `SynapseArrivalGroupMerged`（synapseUpdateGroupMerged.h/.cc）＋ modelSpecMerged 登録
+    （member/getter/createMergedGroups 条件=PreArrivalSynCodeTokens 非空/gen*Structs/HostStructArrayPush/hash×2）。
+  - kernel enum `KernelSynapseArrivalUpdate`＋name `updateSynapseArrivalKernel`（backendSIMT.h/.cc）、
+    optimiser.cc(kernel list＋groupSizes)。
+  - `getNumSynapseArrivalThreads`＝num_pre、`genSynapseArrivalKernel`（C-a：thread/spike, 外側 k=1..maxArrivalDelay,
+    spike queue slot t-k を読み、遅延=k 範囲を _arr_offset で引いて _arr_perm→synAddress→pre_arrival_syn_code
+    実行後 `_arr_st[id_syn]=t`）。backendBase `buildStandardEnvironment(SynapseArrivalGroupMerged)` で
+    標準 synapse 環境＋新フィールド `_arr_offset`/`_arr_perm`/`_arr_st`/`_max_arrival_delay`(=maxDendriticDelayTimesteps)。
+  - `$(st_pre_axon)` を applySynapseSubstitutions に遅延（lazy）追加（arrival tokens 非空時のみ, `_arr_st` 直読, 軸索補正なし）。
+  - backendCUDAHIP：kernel emit＋launch を **Presynaptic と Postsynaptic の間**（decision 6）＋struct/push/const-mem。
+  - backendSingleThreadedCPU：直列 arrival ループ（presynaptic と postsynaptic の間）＋struct/push。
+  - synapseGroup.cc finalise：arrival 使用時に source neuron へ `checkNumDelaySlots(maxDendriticDelayTimesteps)`＋
+    maxDendriticDelayTimesteps 未設定なら例外。
+  - runtime.cc：SPARSE ＋ arrival tokens 非空時に `arrOffset`(numPre*(maxD+1))/`arrPerm`(numPre*rowStride)/
+    `arrST`(numPre*rowStride*batch, 時刻型) を HOST_DEVICE 確保。
+
+- **[未] 案B ランタイム構築（次の作業, 最大の残リスク）**：
+  - `arrPerm`/`arrOffset` を **接続確定＋`d`(arrival_delay_var)取得後にホスト構築**：各 pre 行を `d` 昇順ソート→
+    列位置を arrPerm に、遅延別累積カウントを arrOffset に。host-init 接続前提（device-init 接続なら要別対応）。
+    → `Runtime` にビルダ関数、init 完了後に一度呼ぶ。
+  - `arrST` を負センチネル(`-TIME_MAX`)初期化。
+- **[未] reset API（decision E）**：source spike queue クリア（srcSpkCnt=0, spkQuePtr=0）＋ `arrST` 負センチネル。
+  SNN_sim `simulator.reset()` から呼ぶ。
+- **[未] st_pre_axon の learn-post 側露出**：`$(st_pre_axon)` を **postsynaptic(learn-post) merged group でも**
+  読めるよう、postsynaptic 環境に `_arr_st` フィールドを追加（現状は arrival group のみ露出）。
+  akita の LTP 側が st_pre_axon を使うなら必須。
+- **[未] GPU 実機ビルド/テスト**：`src/genn/backends/cuda`（nvcc）＋pygenn 再ビルド＋akita 実機検証。
+
+### ビルド確認済みコマンド（CPU codegen チェックポイント）
+```
+cd /home/tanii/genn && make genn -j && make single_threaded_cpu_backend -j   # 両方 PASS
+```
+
+### 再ビルド
+- C++ 編集後: `pip install -e /home/tanii/genn --no-build-isolation`（CLAUDE.md 参照）。
+  Python プロセス再起動要。CUDA は `CUDA_PATH` ＋ WSL ドライバ LD パス（[[cuda_backend_wsl_fix]]）。

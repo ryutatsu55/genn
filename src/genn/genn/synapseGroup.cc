@@ -546,10 +546,21 @@ void SynapseGroup::finalise(double dt)
         }
     }
 
-    // If there are any dendritically delayed variables, ensure postsynaptic 
+    // If there are any dendritically delayed variables, ensure postsynaptic
     // neuron group has enough delay slots to encompass maximum dendritic delay timesteps
     if(heterogeneousVarDelay) {
         m_TrgNeuronGroup->checkNumDelaySlots(getMaxDendriticDelayTimesteps());
+    }
+
+    // If the weight update model uses the per-synapse spike-arrival mechanism, the arrival kernel reads the
+    // source neuron's spike queue at offset k = 1..maxArrivalDelay (== maxDendriticDelayTimesteps), so ensure
+    // the source neuron has enough delay slots and that the maximum delay has actually been specified.
+    if(!Utils::areTokensEmpty(getWUInitialiser().getPreArrivalSynCodeTokens())) {
+        if(!m_MaxDendriticDelayTimesteps.has_value()) {
+            throw std::runtime_error("Synapse group '" + getName() + "' uses a weight update model with per-synapse "
+                                     "arrival code (pre_arrival_syn_code) but maximum dendritic delay timesteps has not been set");
+        }
+        m_SrcNeuronGroup->checkNumDelaySlots(getMaxDendriticDelayTimesteps());
     }
 
      // If weight update uses dendritic delay but maximum number of delay timesteps hasn't been specified

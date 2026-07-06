@@ -146,7 +146,16 @@ void applySynapseSubstitutions(const BackendBase &backend, EnvironmentExternalBa
                {synEnv.addInitialiser("const " + timeStr + " setPost = " + backPropDelayMs + " + $(_trg_set)[" + postSETIndex + "];")});
     synEnv.add(sg.getTimeType().addConst(), "prev_set_post", "prevSETPost",
                {synEnv.addInitialiser("const " + timeStr + " prevSETPost = " + backPropDelayMs + " + $(_trg_prev_set)[" + prevPostSETIndex + "];")});
-    
+
+    // If this synapse group uses the per-synapse arrival mechanism, expose the GeNN-managed per-synapse
+    // arrival spike time. Unlike st_pre (emission + fixed axonal delay), this is the true arrival time of
+    // the last presynaptic spike at each individual synapse, read directly from _arr_st (no axonal correction).
+    // Lazily substituted: only expands (and hence references the _arr_st field) if the code actually uses it.
+    if(!Utils::areTokensEmpty(sg.getArchetype().getWUInitialiser().getPreArrivalSynCodeTokens())) {
+        synEnv.add(sg.getTimeType().addConst(), "st_pre_axon",
+                   "$(_arr_st)[" + sg.getSynVarIndex(batchSize, VarAccessDim::BATCH | VarAccessDim::ELEMENT, "$(id_syn)") + "]");
+    }
+
     // If weights are individual, substitute variables for values stored in global memory
     if (sg.getArchetype().getMatrixType() & SynapseMatrixWeight::INDIVIDUAL) {
         synEnv.template addVars<SynapseWUVarAdapter>(
@@ -469,6 +478,19 @@ void SynapseDynamicsGroupMerged::generateSynapseUpdate(const BackendBase &backen
 {
     applySynapseSubstitutions(backend, env, getArchetype().getWUInitialiser().getSynapseDynamicsCodeTokens(), 
                               "synapse dynamics", *this, batchSize, dt);
+}
+
+
+//----------------------------------------------------------------------------
+// GeNN::CodeGenerator::SynapseArrivalGroupMerged
+//----------------------------------------------------------------------------
+const std::string SynapseArrivalGroupMerged::name = "SynapseArrival";
+//----------------------------------------------------------------------------
+void SynapseArrivalGroupMerged::generateSynapseUpdate(const BackendBase &backend, EnvironmentExternalBase &env,
+                                                      unsigned int batchSize, double dt)
+{
+    applySynapseSubstitutions(backend, env, getArchetype().getWUInitialiser().getPreArrivalSynCodeTokens(),
+                              "pre arrival synaptic code", *this, batchSize, dt);
 }
 
 

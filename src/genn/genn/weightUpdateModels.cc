@@ -27,6 +27,8 @@ boost::uuids::detail::sha1::digest_type Base::getHashDigest() const
     Utils::updateHash(getPostEventSynCode(), hash);
     Utils::updateHash(getPostSpikeSynCode(), hash);
     Utils::updateHash(getSynapseDynamicsCode(), hash);
+    Utils::updateHash(getPreArrivalSynCode(), hash);
+    Utils::updateHash(getArrivalDelayVar(), hash);
     Utils::updateHash(getPreEventThresholdConditionCode(), hash);
     Utils::updateHash(getPostEventThresholdConditionCode(), hash);
     Utils::updateHash(getPreSpikeCode(), hash);
@@ -166,6 +168,7 @@ Init::Init(const Base *snippet, const std::map<std::string, Type::NumericValue> 
     m_PostEventSynCodeTokens = Utils::scanCode(getSnippet()->getPostEventSynCode(), "Weight update model postsynaptic event synaptic code");
     m_PostSpikeSynCodeTokens = Utils::scanCode(getSnippet()->getPostSpikeSynCode(), "Weight update model postsynaptic spike synaptic code");
     m_SynapseDynamicsCodeTokens = Utils::scanCode(getSnippet()->getSynapseDynamicsCode(), "Weight update model synapse dynamics code");
+    m_PreArrivalSynCodeTokens = Utils::scanCode(getSnippet()->getPreArrivalSynCode(), "Weight update model presynaptic arrival synaptic code");
     m_PreEventThresholdCodeTokens = Utils::scanCode(getSnippet()->getPreEventThresholdConditionCode(), "Presynaptic weight update model event threshold code");
     m_PostEventThresholdCodeTokens = Utils::scanCode(getSnippet()->getPostEventThresholdConditionCode(), "Postsynaptic weight update model event threshold code");
     m_PreSpikeCodeTokens = Utils::scanCode(getSnippet()->getPreSpikeCode(), "Weight update model presynaptic spike code");

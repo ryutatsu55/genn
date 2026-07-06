@@ -209,6 +209,8 @@ public:
     virtual std::string getPostEventSynCode() const override { PYBIND11_OVERRIDE_NAME(std::string, Base, "get_post_event_syn_code", getPostEventSynCode); }
     virtual std::string getPostSpikeSynCode() const override { PYBIND11_OVERRIDE_NAME(std::string, Base, "get_post_spike_syn_code", getPostSpikeSynCode); }
     virtual std::string getSynapseDynamicsCode() const override { PYBIND11_OVERRIDE_NAME(std::string, Base, "get_synapse_dynamics_code", getSynapseDynamicsCode); }
+    virtual std::string getPreArrivalSynCode() const override { PYBIND11_OVERRIDE_NAME(std::string, Base, "get_pre_arrival_syn_code", getPreArrivalSynCode); }
+    virtual std::string getArrivalDelayVar() const override { PYBIND11_OVERRIDE_NAME(std::string, Base, "get_arrival_delay_var", getArrivalDelayVar); }
     virtual std::string getPreEventThresholdConditionCode() const override { PYBIND11_OVERRIDE_NAME(std::string, Base, "get_pre_event_threshold_condition_code", getPreEventThresholdConditionCode); }
     virtual std::string getPostEventThresholdConditionCode() const override { PYBIND11_OVERRIDE_NAME(std::string, Base, "get_post_event_threshold_condition_code", getPostEventThresholdConditionCode); }
     virtual std::string getPreSpikeCode() const override { PYBIND11_OVERRIDE_NAME(std::string, Base, "get_pre_spike_code", getPreSpikeCode); }
@@ -941,6 +943,8 @@ PYBIND11_MODULE(_genn, m)
         WRAP_NS_METHOD("get_post_event_syn_code", WeightUpdateModels, Base, getPostEventSynCode)
         WRAP_NS_METHOD("get_post_spike_syn_code", WeightUpdateModels, Base, getPostSpikeSynCode)
         WRAP_NS_METHOD("get_synapse_dynamics_code", WeightUpdateModels, Base, getSynapseDynamicsCode)
+        WRAP_NS_METHOD("get_pre_arrival_syn_code", WeightUpdateModels, Base, getPreArrivalSynCode)
+        WRAP_NS_METHOD("get_arrival_delay_var", WeightUpdateModels, Base, getArrivalDelayVar)
         WRAP_NS_METHOD("get_pre_event_threshold_condition_code", WeightUpdateModels, Base, getPreEventThresholdConditionCode)
         WRAP_NS_METHOD("get_post_event_threshold_condition_code", WeightUpdateModels, Base, getPostEventThresholdConditionCode)
         WRAP_NS_METHOD("get_pre_spike_code", WeightUpdateModels, Base, getPreSpikeCode)

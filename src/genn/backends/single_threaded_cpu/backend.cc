@@ -549,6 +549,71 @@ void Backend::genSynapseUpdate(CodeStream &os, FileStreamCreator, ModelSpecMerge
                 });
         }
 
+        // Per-synapse spike-arrival update (runs after presynaptic and before postsynaptic learning)
+        {
+            HostTimer t(funcEnv.getStream(), "synapseArrivalUpdate", modelMerged.getModel().isTimingEnabled());
+            modelMerged.genMergedSynapseArrivalGroups(
+                *this, memorySpaces,
+                [this, &funcEnv, &modelMerged](auto &s)
+                {
+                    CodeStream::Scope b(funcEnv.getStream());
+                    funcEnv.getStream() << "// merged synapse arrival group " << s.getIndex() << std::endl;
+                    funcEnv.getStream() << "for(unsigned int g = 0; g < " << s.getGroups().size() << "; g++)";
+                    {
+                        CodeStream::Scope b(funcEnv.getStream());
+
+                        // Get reference to group
+                        funcEnv.getStream() << "const auto *group = &mergedSynapseArrivalGroup" << s.getIndex() << "[g]; " << std::endl;
+
+                        // Create matching environment
+                        EnvironmentGroupMergedField<SynapseArrivalGroupMerged> groupEnv(funcEnv, s);
+                        buildStandardEnvironment(groupEnv, 1);
+
+                        if(!(s.getArchetype().getMatrixType() & SynapseMatrixConnectivity::SPARSE)) {
+                            throw std::runtime_error("The per-synapse arrival mechanism requires SPARSE connectivity");
+                        }
+
+                        const unsigned int numSrcDelaySlots = s.getArchetype().getSrcNeuronGroup()->getNumDelaySlots();
+
+                        // Loop over per-synapse delays
+                        groupEnv.print("for(unsigned int k = 1; k <= $(_max_arrival_delay); k++)");
+                        {
+                            CodeStream::Scope bk(groupEnv.getStream());
+                            EnvironmentGroupMergedField<SynapseArrivalGroupMerged> kEnv(groupEnv, s);
+
+                            kEnv.printLine("const unsigned int arrivalSlot = ((*$(_src_spk_que_ptr)) + " + std::to_string(numSrcDelaySlots)
+                                           + " - k) % " + std::to_string(numSrcDelaySlots) + ";");
+
+                            // Loop over spikes that fired k timesteps ago
+                            kEnv.print("for(unsigned int spike = 0; spike < $(_src_spk_cnt)[arrivalSlot]; spike++)");
+                            {
+                                CodeStream::Scope bs(kEnv.getStream());
+                                kEnv.printLine("const unsigned int preInd = $(_src_spk)[(arrivalSlot * $(num_pre)) + spike];");
+                                kEnv.printLine("const unsigned int arrOffBase = preInd * ($(_max_arrival_delay) + 1);");
+                                kEnv.printLine("const unsigned int arrStart = $(_arr_offset)[arrOffBase + (k - 1)];");
+                                kEnv.printLine("const unsigned int arrEnd = $(_arr_offset)[arrOffBase + k];");
+
+                                kEnv.getStream() << "for(unsigned int i = arrStart; i < arrEnd; i++)";
+                                {
+                                    CodeStream::Scope bi(kEnv.getStream());
+                                    EnvironmentGroupMergedField<SynapseArrivalGroupMerged> synEnv(kEnv, s);
+
+                                    synEnv.add(Type::Uint32.addConst(), "id_syn", "arrSynAddress",
+                                               {synEnv.addInitialiser("const unsigned int arrSynAddress = (preInd * $(_row_stride)) + $(_arr_perm)[(preInd * $(_row_stride)) + i];")});
+                                    synEnv.add(Type::Uint32.addConst(), "id_pre", "preInd");
+                                    synEnv.add(Type::Uint32.addConst(), "id_post", "arrIdPost",
+                                               {synEnv.addInitialiser("const unsigned int arrIdPost = $(_ind)[$(id_syn)];")});
+
+                                    s.generateSynapseUpdate(*this, synEnv, 1, modelMerged.getModel().getDT());
+
+                                    synEnv.printLine("$(_arr_st)[$(id_syn)] = $(t);");
+                                }
+                            }
+                        }
+                    }
+                });
+        }
+
         // Postsynaptic update
         {
             HostTimer t(funcEnv.getStream(), "postsynapticUpdate", modelMerged.getModel().isTimingEnabled());
@@ -589,12 +654,14 @@ void Backend::genSynapseUpdate(CodeStream &os, FileStreamCreator, ModelSpecMerge
     modelMerged.genMergedPresynapticUpdateGroupStructs(os, *this);
     modelMerged.genMergedPostsynapticUpdateGroupStructs(os, *this);
     modelMerged.genMergedSynapseDynamicsGroupStructs(os, *this);
+    modelMerged.genMergedSynapseArrivalGroupStructs(os, *this);
 
     // Generate arrays of merged structs and functions to set them
     modelMerged.genMergedSynapseDendriticDelayUpdateHostStructArrayPush(os, *this);
     modelMerged.genMergedPresynapticUpdateGroupHostStructArrayPush(os, *this);
     modelMerged.genMergedPostsynapticUpdateGroupHostStructArrayPush(os, *this);
     modelMerged.genMergedSynapseDynamicsGroupHostStructArrayPush(os, *this);
+    modelMerged.genMergedSynapseArrivalGroupHostStructArrayPush(os, *this);
 
     // Generate preamble
     preambleHandler(os);

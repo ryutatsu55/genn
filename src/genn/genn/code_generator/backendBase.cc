@@ -614,6 +614,30 @@ void BackendBase::buildStandardEnvironment(EnvironmentGroupMergedField<SynapseDy
     buildStandardSynapseEnvironment(*this, env, batchSize);
 }
 //-----------------------------------------------------------------------
+void BackendBase::buildStandardEnvironment(EnvironmentGroupMergedField<SynapseArrivalGroupMerged> &env, unsigned int batchSize) const
+{
+    using namespace Type;
+
+    // Add all standard synapse fields (connectivity, source spike queue, delay slots etc.)
+    buildStandardSynapseEnvironment(*this, env, batchSize);
+
+    // Delay-sorted arrival dispatch structures (built at sparse-init time from the arrival delay variable)
+    // _arr_offset[n * (maxArrivalDelay + 1) + k] gives the start (within row n of _arr_perm) of the synapses with delay == k
+    env.addField(Uint32.createPointer(), "_arr_offset", "arrOffset",
+                 [](const auto &runtime, const auto &sg, size_t) { return runtime.getArray(sg, "arrOffset"); });
+    // _arr_perm[n * rowStride + i] gives the in-row column position of the i-th synapse in delay-sorted order
+    env.addField(Uint32.createPointer(), "_arr_perm", "arrPerm",
+                 [](const auto &runtime, const auto &sg, size_t) { return runtime.getArray(sg, "arrPerm"); });
+    // _arr_st[synapse] holds the last arrival time of a presynaptic spike at that synapse (GeNN-managed spike-time)
+    env.addField(env.getGroup().getTimeType().createPointer(), "_arr_st", "arrST",
+                 [](const auto &runtime, const auto &sg, size_t) { return runtime.getArray(sg, "arrST"); });
+
+    // Maximum per-synapse arrival delay (in timesteps): the arrival kernel loops k = 1..maxArrivalDelay
+    env.addField(Uint32.addConst(), "_max_arrival_delay",
+                 Uint32, "maxArrivalDelay",
+                 [](const SynapseGroupInternal &sg, size_t) { return sg.getMaxDendriticDelayTimesteps(); });
+}
+//-----------------------------------------------------------------------
 void BackendBase::buildStandardEnvironment(EnvironmentGroupMergedField<SynapseDendriticDelayUpdateGroupMerged> &env, unsigned int batchSize) const
 {
     buildStandardSynapseEnvironment(*this, env, batchSize);

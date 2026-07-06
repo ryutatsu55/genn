@@ -38,6 +38,7 @@ const char *BackendSIMT::KernelNames[KernelMax] = {
     "updatePresynapticKernel",
     "updatePostsynapticKernel",
     "updateSynapseDynamicsKernel",
+    "updateSynapseArrivalKernel",
     "initializeKernel",
     "initializeSparseKernel",
     "neuronSpikeQueueUpdateKernel",
@@ -274,6 +275,13 @@ size_t BackendSIMT::getNumSynapseDynamicsThreads(const SynapseGroupInternal &sg)
     else {
         return (size_t)sg.getSrcNeuronGroup()->getNumNeurons() * sg.getTrgNeuronGroup()->getNumNeurons();
     }
+}
+//--------------------------------------------------------------------------
+size_t BackendSIMT::getNumSynapseArrivalThreads(const SynapseGroupInternal &sg)
+{
+    // One thread per potential presynaptic spike in a queue slot (C-a: PreSpan-style, outer k loop).
+    // The worst case is every source neuron firing in the same slot.
+    return (size_t)sg.getSrcNeuronGroup()->getNumNeurons();
 }
 //--------------------------------------------------------------------------
 size_t BackendSIMT::getNumConnectivityInitThreads(const SynapseGroupInternal &sg)
@@ -860,6 +868,84 @@ void BackendSIMT::genSynapseDynamicsKernel(EnvironmentExternalBase &env, ModelSp
 
                 if (sg.getArchetype().getMatrixType() & SynapseMatrixConnectivity::SPARSE) {
                     synEnv.getStream() << CodeStream::CB(1);
+                }
+            }
+        });
+}
+//--------------------------------------------------------------------------
+void BackendSIMT::genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpecMerged &modelMerged,
+                                          BackendBase::MemorySpaces &memorySpaces, size_t &idStart) const
+{
+    // Parallelise over synapse groups whose weight update models have per-synapse arrival code.
+    // C-a strategy: one thread per potential presynaptic spike (like PreSpan), with an outer loop
+    // over per-synapse delay k = 1..maxArrivalDelay reading the source spike queue slot t-k.
+    idStart = 0;
+    genParallelGroup<SynapseArrivalGroupMerged>(
+        env, modelMerged, memorySpaces, idStart, &ModelSpecMerged::genMergedSynapseArrivalGroups,
+        [this](const SynapseGroupInternal &sg) { return padKernelSize(getNumSynapseArrivalThreads(sg), KernelSynapseArrivalUpdate); },
+        [&modelMerged, this](EnvironmentExternalBase &env, SynapseArrivalGroupMerged &sg)
+        {
+            EnvironmentGroupMergedField<SynapseArrivalGroupMerged> groupEnv(env, sg);
+
+            const unsigned int batchSize = modelMerged.getModel().getBatchSize();
+            buildStandardEnvironment(groupEnv, batchSize);
+
+            // Number of delay slots in the source neuron's spike queue (compile-time constant)
+            const unsigned int numSrcDelaySlots = sg.getArchetype().getSrcNeuronGroup()->getNumDelaySlots();
+
+            // This thread processes the "spike"-th entry of whichever queue slot we read below
+            groupEnv.printLine("const unsigned int spike = $(id);");
+
+            // Loop over per-synapse delays: k step-old spikes arrive this timestep at delay-k synapses
+            groupEnv.getStream() << "for(unsigned int k = 1; k <= " << groupEnv["_max_arrival_delay"] << "; k++)";
+            {
+                CodeStream::Scope bk(groupEnv.getStream());
+                EnvironmentGroupMergedField<SynapseArrivalGroupMerged> kEnv(groupEnv, sg);
+
+                // Queue slot k timesteps in the past
+                kEnv.printLine("const unsigned int arrivalSlot = ((*$(_src_spk_que_ptr)) + " + std::to_string(numSrcDelaySlots)
+                               + " - k) % " + std::to_string(numSrcDelaySlots) + ";");
+
+                // Batched spike-queue offsets
+                if(batchSize > 1) {
+                    kEnv.printLine("const unsigned int arrivalCntSlot = ($(batch) * " + std::to_string(numSrcDelaySlots) + ") + arrivalSlot;");
+                    kEnv.printLine("const unsigned int arrivalSpkOffset = (($(batch) * " + std::to_string(numSrcDelaySlots) + ") + arrivalSlot) * $(num_pre);");
+                }
+                else {
+                    kEnv.printLine("const unsigned int arrivalCntSlot = arrivalSlot;");
+                    kEnv.printLine("const unsigned int arrivalSpkOffset = arrivalSlot * $(num_pre);");
+                }
+
+                kEnv.print("if(spike < $(_src_spk_cnt)[arrivalCntSlot])");
+                {
+                    CodeStream::Scope bs(kEnv.getStream());
+
+                    kEnv.printLine("const unsigned int preInd = $(_src_spk)[arrivalSpkOffset + spike];");
+
+                    // Range of delay-sorted synapses in row preInd that have delay == k
+                    kEnv.printLine("const unsigned int arrOffBase = preInd * ($(_max_arrival_delay) + 1);");
+                    kEnv.printLine("const unsigned int arrStart = $(_arr_offset)[arrOffBase + (k - 1)];");
+                    kEnv.printLine("const unsigned int arrEnd = $(_arr_offset)[arrOffBase + k];");
+
+                    kEnv.getStream() << "for(unsigned int i = arrStart; i < arrEnd; i++)";
+                    {
+                        CodeStream::Scope bi(kEnv.getStream());
+                        EnvironmentGroupMergedField<SynapseArrivalGroupMerged> synEnv(kEnv, sg);
+
+                        // Delay-sorted permutation gives the in-row column position; recover the flat synapse index
+                        synEnv.add(Type::Uint32.addConst(), "id_syn", "arrSynAddress",
+                                   {synEnv.addInitialiser("const unsigned int arrSynAddress = (preInd * $(_row_stride)) + $(_arr_perm)[(preInd * $(_row_stride)) + i];")});
+                        synEnv.add(Type::Uint32.addConst(), "id_pre", "preInd");
+                        synEnv.add(Type::Uint32.addConst(), "id_post", "arrIdPost",
+                                   {synEnv.addInitialiser("const unsigned int arrIdPost = $(_ind)[$(id_syn)];")});
+
+                        // Run the user's per-synapse arrival code (LTD + trace)
+                        sg.generateSynapseUpdate(*this, synEnv, batchSize, modelMerged.getModel().getDT());
+
+                        // GeNN-managed arrival spike-time update: prev = cur; cur = t (learn-post reads this before the postsynaptic kernel)
+                        const std::string arrSTIndex = sg.getSynVarIndex(batchSize, VarAccessDim::BATCH | VarAccessDim::ELEMENT, "$(id_syn)");
+                        synEnv.printLine("$(_arr_st)[" + arrSTIndex + "] = $(t);");
+                    }
                 }
             }
         });

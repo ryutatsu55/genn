@@ -399,6 +399,24 @@ void Runtime::allocate(std::optional<size_t> numRecordingTimesteps)
                     getArray(s.second, "colLength")->memsetHostPointer(0);
                 }
             }
+
+            // If this weight update model uses the per-synapse spike-arrival mechanism, allocate the
+            // delay-sorted arrival dispatch structures. These are built on the host from the arrival
+            // delay variable once connectivity and weights are available (see buildArrivalStructures()).
+            if(!Utils::areTokensEmpty(s.second.getWUInitialiser().getPreArrivalSynCodeTokens())) {
+                const unsigned int maxArrivalDelay = s.second.getMaxDendriticDelayTimesteps();
+                const unsigned int batchSize = getModel().getBatchSize();
+
+                // Per-neuron cumulative delay offset table: entry j = number of synapses in the row with delay <= j
+                createArray(&s.second, "arrOffset", Type::Uint32, numPre * (maxArrivalDelay + 1),
+                            VarLocation::HOST_DEVICE);
+                // Delay-sorted in-row column positions
+                createArray(&s.second, "arrPerm", Type::Uint32, numPre * rowStride,
+                            VarLocation::HOST_DEVICE);
+                // GeNN-managed per-synapse arrival spike times (per batch)
+                createArray(&s.second, "arrST", getModel().getTimePrecision(), numPre * rowStride * batchSize,
+                            VarLocation::HOST_DEVICE);
+            }
         }
 
         // Loop through sparse connectivity initialiser EGPs

@@ -27,6 +27,7 @@ enum Kernel
     KernelPresynapticUpdate,
     KernelPostsynapticUpdate,
     KernelSynapseDynamicsUpdate,
+    KernelSynapseArrivalUpdate,
     KernelInitialize,
     KernelInitializeSparse,
     KernelNeuronSpikeQueueUpdate,
@@ -168,6 +169,7 @@ public:
     static size_t getNumPresynapticUpdateThreads(const SynapseGroupInternal &sg, const PreferencesBase &preferences);
     static size_t getNumPostsynapticUpdateThreads(const SynapseGroupInternal &sg);
     static size_t getNumSynapseDynamicsThreads(const SynapseGroupInternal &sg);
+    static size_t getNumSynapseArrivalThreads(const SynapseGroupInternal &sg);
     static size_t getNumConnectivityInitThreads(const SynapseGroupInternal &sg);
     static size_t getNumInitThreads(const SynapseGroupInternal &sg);
     static size_t getNumInitThreads(const CustomUpdateWUInternal &cg);
@@ -198,8 +200,10 @@ protected:
                                     BackendBase::MemorySpaces &memorySpaces, size_t &idStart) const;
     void genPostsynapticUpdateKernel(EnvironmentExternalBase &env, ModelSpecMerged &modelMerged, 
                                      BackendBase::MemorySpaces &memorySpaces, size_t &idStart) const;
-    void genSynapseDynamicsKernel(EnvironmentExternalBase &env, ModelSpecMerged &modelMerged, 
+    void genSynapseDynamicsKernel(EnvironmentExternalBase &env, ModelSpecMerged &modelMerged,
                                   BackendBase::MemorySpaces &memorySpaces, size_t &idStart) const;
+    void genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpecMerged &modelMerged,
+                                 BackendBase::MemorySpaces &memorySpaces, size_t &idStart) const;
 
     void genCustomUpdateKernel(EnvironmentExternal &env, ModelSpecMerged &modelMerged,
                                BackendBase::MemorySpaces &memorySpaces, const std::string &updateGroup, size_t &idStart) const;

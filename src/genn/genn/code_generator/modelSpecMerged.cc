@@ -33,6 +33,10 @@ using namespace GeNN::CodeGenerator;
                        [](const SynapseGroupInternal &sg){ return !Utils::areTokensEmpty(sg.getWUInitialiser().getSynapseDynamicsCodeTokens()); },
                        &SynapseGroupInternal::getWUHashDigest);
 
+    createMergedGroups(getModel().getSynapseGroups(), m_MergedSynapseArrivalGroups,
+                       [](const SynapseGroupInternal &sg){ return !Utils::areTokensEmpty(sg.getWUInitialiser().getPreArrivalSynCodeTokens()); },
+                       &SynapseGroupInternal::getWUHashDigest);
+
     createMergedGroups(getModel().getCustomUpdates(), m_MergedCustomUpdateGroups,
                        [](const CustomUpdateInternal &cg) { return !Utils::areTokensEmpty(cg.getUpdateCodeTokens()); },
                        &CustomUpdateInternal::getHashDigest);
@@ -203,10 +207,16 @@ void ModelSpecMerged::genMergedPostsynapticUpdateGroups(const BackendBase &backe
     genMergedGroups(backend, memorySpaces, m_MergedPostsynapticUpdateGroups, generateGroup);
 }
 //----------------------------------------------------------------------------
-void ModelSpecMerged::genMergedSynapseDynamicsGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces, 
+void ModelSpecMerged::genMergedSynapseDynamicsGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces,
                                                      GenMergedGroupFn<SynapseDynamicsGroupMerged> generateGroup)
 {
     genMergedGroups(backend, memorySpaces, m_MergedSynapseDynamicsGroups, generateGroup);
+}
+//----------------------------------------------------------------------------
+void ModelSpecMerged::genMergedSynapseArrivalGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces,
+                                                    GenMergedGroupFn<SynapseArrivalGroupMerged> generateGroup)
+{
+    genMergedGroups(backend, memorySpaces, m_MergedSynapseArrivalGroups, generateGroup);
 }
 //----------------------------------------------------------------------------
 void ModelSpecMerged::genMergedCustomUpdateGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces, 
@@ -386,6 +396,11 @@ boost::uuids::detail::sha1::digest_type ModelSpecMerged::getHashDigest(const Bac
         Utils::updateHash(g.getHashDigest(), hash);
     }
 
+    // Concatenate hash digest of synapse arrival groups
+    for(const auto &g : m_MergedSynapseArrivalGroups) {
+        Utils::updateHash(g.getHashDigest(), hash);
+    }
+
     // Concatenate hash digest of custom update groups
     for(const auto &g : m_MergedCustomUpdateGroups) {
         Utils::updateHash(g.getHashDigest(), hash);
@@ -543,6 +558,11 @@ boost::uuids::detail::sha1::digest_type ModelSpecMerged::getSynapseUpdateArchety
 
     // Concatenate hash digest of archetype synapse dynamics group
     for(const auto &g : m_MergedSynapseDynamicsGroups) {
+        Utils::updateHash(g.getArchetype().getWUHashDigest(), hash);
+    }
+
+    // Concatenate hash digest of archetype synapse arrival group
+    for(const auto &g : m_MergedSynapseArrivalGroups) {
         Utils::updateHash(g.getArchetype().getWUHashDigest(), hash);
     }
 

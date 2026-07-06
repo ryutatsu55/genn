@@ -14,6 +14,8 @@
 #define SET_POST_EVENT_SYN_CODE(CODE) virtual std::string getPostEventSynCode() const override{ return CODE; }
 #define SET_POST_SPIKE_SYN_CODE(CODE) virtual std::string getPostSpikeSynCode() const override{ return CODE; }
 #define SET_SYNAPSE_DYNAMICS_CODE(SYNAPSE_DYNAMICS_CODE) virtual std::string getSynapseDynamicsCode() const override{ return SYNAPSE_DYNAMICS_CODE; }
+#define SET_PRE_ARRIVAL_SYN_CODE(CODE) virtual std::string getPreArrivalSynCode() const override{ return CODE; }
+#define SET_ARRIVAL_DELAY_VAR(NAME) virtual std::string getArrivalDelayVar() const override{ return NAME; }
 #define SET_PRE_EVENT_THRESHOLD_CONDITION_CODE(EVENT_THRESHOLD_CONDITION_CODE) virtual std::string getPreEventThresholdConditionCode() const override{ return EVENT_THRESHOLD_CONDITION_CODE; }
 #define SET_POST_EVENT_THRESHOLD_CONDITION_CODE(EVENT_THRESHOLD_CONDITION_CODE) virtual std::string getPostEventThresholdConditionCode() const override{ return EVENT_THRESHOLD_CONDITION_CODE; }
 
@@ -61,6 +63,17 @@ public:
 
     //! Gets code for synapse dynamics which are independent of spike detection
     virtual std::string getSynapseDynamicsCode() const{ return ""; }
+
+    //! Gets code run when a presynaptic spike arrives at the synapse after its per-synapse delay
+    /*! Unlike getPreSpikeSynCode() (which runs at the axonal-delay-shifted spike slot), this runs
+        at the individual arrival timestep of each synapse (emission + per-synapse delay). Intended
+        for arrival-time-based STDP (e.g. the pre-arrival LTD branch). */
+    virtual std::string getPreArrivalSynCode() const{ return ""; }
+
+    //! Gets the name of the per-synapse variable holding the arrival delay (in timesteps)
+    /*! Required when getPreArrivalSynCode() is used: GeNN reads this variable at initialisation
+        to build the delay-sorted arrival dispatch structures. Empty string = no arrival mechanism. */
+    virtual std::string getArrivalDelayVar() const{ return ""; }
 
     //! Gets codes to test for presynaptic events
     virtual std::string getPreEventThresholdConditionCode() const{ return ""; }
@@ -186,6 +199,7 @@ public:
     const auto &getPostEventSynCodeTokens() const{ return m_PostEventSynCodeTokens; }
     const auto &getPostSpikeSynCodeTokens() const{ return m_PostSpikeSynCodeTokens; }
     const auto &getSynapseDynamicsCodeTokens() const{ return m_SynapseDynamicsCodeTokens; }
+    const auto &getPreArrivalSynCodeTokens() const{ return m_PreArrivalSynCodeTokens; }
     const auto &getPreEventThresholdCodeTokens() const{ return m_PreEventThresholdCodeTokens; }
     const auto &getPostEventThresholdCodeTokens() const{ return m_PostEventThresholdCodeTokens; }
     const auto &getPreSpikeCodeTokens() const{ return m_PreSpikeCodeTokens; }
@@ -207,6 +221,7 @@ private:
     std::vector<Transpiler::Token> m_PostEventSynCodeTokens;
     std::vector<Transpiler::Token> m_PostSpikeSynCodeTokens;
     std::vector<Transpiler::Token> m_SynapseDynamicsCodeTokens;
+    std::vector<Transpiler::Token> m_PreArrivalSynCodeTokens;
     std::vector<Transpiler::Token> m_PreEventThresholdCodeTokens;
     std::vector<Transpiler::Token> m_PostEventThresholdCodeTokens;
     std::vector<Transpiler::Token> m_PreSpikeCodeTokens;

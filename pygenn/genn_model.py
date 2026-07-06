@@ -1295,6 +1295,8 @@ def create_weight_update_model(
         post_event_syn_code: Optional[str] = None, learn_post_code=None,
         post_spike_syn_code: Optional[str] = None,
         synapse_dynamics_code: Optional[str] = None,
+        pre_arrival_syn_code: Optional[str] = None,
+        arrival_delay_var: Optional[str] = None,
         event_threshold_condition_code=None,
         pre_event_threshold_condition_code: Optional[str] = None,
         post_event_threshold_condition_code: Optional[str] = None,
@@ -1372,6 +1374,12 @@ def create_weight_update_model(
         post_event_syn_code:                    string with the postsynaptic event code
         post_spike_syn_code:                    string with the postsynaptic spike code
         synapse_dynamics_code:                  string with the synapse dynamics code
+        pre_arrival_syn_code:                   string with code run per-synapse at the arrival
+                                                timestep of a presynaptic spike (emission +
+                                                per-synapse delay). For arrival-time-based STDP.
+        arrival_delay_var:                      name of the per-synapse variable holding the
+                                                arrival delay in timesteps. Required with
+                                                pre_arrival_syn_code.
         pre_event_threshold_condition_code:     string with the presynaptic event threshold
                                                 condition code
         post_event_threshold_condition_code:    string with the postsynaptic event threshold
@@ -1561,6 +1569,14 @@ def create_weight_update_model(
         body["get_synapse_dynamics_code"] =\
             lambda self: dedent(_upgrade_code_string(synapse_dynamics_code,
                                                      class_name))
+
+    if pre_arrival_syn_code is not None:
+        body["get_pre_arrival_syn_code"] =\
+            lambda self: dedent(_upgrade_code_string(pre_arrival_syn_code,
+                                                     class_name))
+
+    if arrival_delay_var is not None:
+        body["get_arrival_delay_var"] = lambda self: arrival_delay_var
 
     if pre_event_threshold_condition_code is not None:
         body["get_pre_event_threshold_condition_code"] = \

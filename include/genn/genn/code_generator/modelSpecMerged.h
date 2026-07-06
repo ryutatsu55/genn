@@ -59,6 +59,9 @@ public:
     //! Get merged synapse groups which require synapse dynamics
     const std::vector<SynapseDynamicsGroupMerged> &getMergedSynapseDynamicsGroups() const{ return m_MergedSynapseDynamicsGroups; }
 
+    //! Get merged synapse groups which require the per-synapse spike-arrival update
+    const std::vector<SynapseArrivalGroupMerged> &getMergedSynapseArrivalGroups() const{ return m_MergedSynapseArrivalGroups; }
+
     //! Get merged neuron groups which require initialisation
     const std::vector<NeuronInitGroupMerged> &getMergedNeuronInitGroups() const{ return m_MergedNeuronInitGroups; }
 
@@ -131,9 +134,11 @@ public:
                                           GenMergedGroupFn<PresynapticUpdateGroupMerged> generateGroup);
     void genMergedPostsynapticUpdateGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces, 
                                            GenMergedGroupFn<PostsynapticUpdateGroupMerged> generateGroup);
-    void genMergedSynapseDynamicsGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces, 
+    void genMergedSynapseDynamicsGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces,
                                         GenMergedGroupFn<SynapseDynamicsGroupMerged> generateGroup);
-    void genMergedCustomUpdateGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces, const std::string &updateGroupName, 
+    void genMergedSynapseArrivalGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces,
+                                       GenMergedGroupFn<SynapseArrivalGroupMerged> generateGroup);
+    void genMergedCustomUpdateGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces, const std::string &updateGroupName,
                                      GenMergedGroupFn<CustomUpdateGroupMerged> generateGroup);
     void genMergedCustomUpdateWUGroups(const BackendBase &backend, BackendBase::MemorySpaces &memorySpaces, const std::string &updateGroupName, 
                                        GenMergedGroupFn<CustomUpdateWUGroupMerged> generateGroup);
@@ -183,6 +188,7 @@ public:
     void genMergedPresynapticUpdateGroupStructs(CodeStream &os, const BackendBase &backend) const { genMergedStructures(os, backend, m_MergedPresynapticUpdateGroups); }
     void genMergedPostsynapticUpdateGroupStructs(CodeStream &os, const BackendBase &backend) const { genMergedStructures(os, backend, m_MergedPostsynapticUpdateGroups); }
     void genMergedSynapseDynamicsGroupStructs(CodeStream &os, const BackendBase &backend) const { genMergedStructures(os, backend, m_MergedSynapseDynamicsGroups); }
+    void genMergedSynapseArrivalGroupStructs(CodeStream &os, const BackendBase &backend) const { genMergedStructures(os, backend, m_MergedSynapseArrivalGroups); }
     void genMergedNeuronInitGroupStructs(CodeStream &os, const BackendBase &backend) const { genMergedStructures(os, backend, m_MergedNeuronInitGroups); }
     void genMergedCustomUpdateInitGroupStructs(CodeStream &os, const BackendBase &backend) const { genMergedStructures(os, backend, m_MergedCustomUpdateInitGroups); }
     void genMergedCustomWUUpdateInitGroupStructs(CodeStream &os, const BackendBase &backend) const { genMergedStructures(os, backend, m_MergedCustomWUUpdateInitGroups); }
@@ -211,6 +217,7 @@ public:
     void genMergedPresynapticUpdateGroupHostStructArrayPush(CodeStream &os, const BackendBase &backend) const { genHostMergedStructArrayPush(os, backend, m_MergedPresynapticUpdateGroups); }
     void genMergedPostsynapticUpdateGroupHostStructArrayPush(CodeStream &os, const BackendBase &backend) const { genHostMergedStructArrayPush(os, backend, m_MergedPostsynapticUpdateGroups); }
     void genMergedSynapseDynamicsGroupHostStructArrayPush(CodeStream &os, const BackendBase &backend) const { genHostMergedStructArrayPush(os, backend, m_MergedSynapseDynamicsGroups); }
+    void genMergedSynapseArrivalGroupHostStructArrayPush(CodeStream &os, const BackendBase &backend) const { genHostMergedStructArrayPush(os, backend, m_MergedSynapseArrivalGroups); }
     void genMergedNeuronInitGroupHostStructArrayPush(CodeStream &os, const BackendBase &backend) const { genHostMergedStructArrayPush(os, backend, m_MergedNeuronInitGroups); }
     void genMergedCustomUpdateInitGroupHostStructArrayPush(CodeStream &os, const BackendBase &backend) const { genHostMergedStructArrayPush(os, backend, m_MergedCustomUpdateInitGroups); }
     void genMergedCustomWUUpdateInitGroupHostStructArrayPush(CodeStream &os, const BackendBase &backend) const { genHostMergedStructArrayPush(os, backend, m_MergedCustomWUUpdateInitGroups); }
@@ -416,6 +423,9 @@ private:
 
     //! Merged synapse groups which require synapse dynamics update
     std::vector<SynapseDynamicsGroupMerged> m_MergedSynapseDynamicsGroups;
+
+    //! Merged synapse groups which require the per-synapse spike-arrival update
+    std::vector<SynapseArrivalGroupMerged> m_MergedSynapseArrivalGroups;
 
     //! Merged neuron groups which require initialisation
     std::vector<NeuronInitGroupMerged> m_MergedNeuronInitGroups;

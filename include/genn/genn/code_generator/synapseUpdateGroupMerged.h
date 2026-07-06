@@ -140,6 +140,32 @@ public:
 };
 
 //----------------------------------------------------------------------------
+// GeNN::CodeGenerator::SynapseArrivalGroupMerged
+//----------------------------------------------------------------------------
+//! Merged group for the per-synapse spike-arrival update kernel.
+/*! Mirrors SynapseDynamicsGroupMerged but, rather than polling every synapse every
+    timestep, is driven by the delay-sorted arrival dispatch structures so that only
+    synapses at which a presynaptic spike arrives this timestep run pre_arrival_syn_code. */
+class GENN_EXPORT SynapseArrivalGroupMerged : public SynapseGroupMergedBase
+{
+public:
+    using SynapseGroupMergedBase::SynapseGroupMergedBase;
+
+    void generateRunner(const BackendBase &backend, CodeStream &definitions) const
+    {
+        generateRunnerBase(backend, definitions, name);
+    }
+
+    void generateSynapseUpdate(const BackendBase &backend, EnvironmentExternalBase &env,
+                               unsigned int batchSize, double dt);
+
+    //----------------------------------------------------------------------------
+    // Static constants
+    //----------------------------------------------------------------------------
+    static const std::string name;
+};
+
+//----------------------------------------------------------------------------
 // GeNN::CodeGenerator::SynapseDendriticDelayUpdateGroupMerged
 //----------------------------------------------------------------------------
 class GENN_EXPORT SynapseDendriticDelayUpdateGroupMerged : public GroupMerged<SynapseGroupInternal>

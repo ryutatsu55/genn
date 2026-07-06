@@ -65,7 +65,7 @@ const std::vector<Module> modules = {
     {"customUpdate",    &ModelSpecMerged::getCustomUpdateArchetypeHashDigest,   {KernelCustomUpdate, KernelCustomTransposeUpdate}},
     {"init",            &ModelSpecMerged::getInitArchetypeHashDigest,           {KernelInitialize, KernelInitializeSparse}},
     {"neuronUpdate",    &ModelSpecMerged::getNeuronUpdateArchetypeHashDigest,   {KernelNeuronSpikeQueueUpdate, KernelNeuronPrevSpikeTimeUpdate, KernelNeuronUpdate}},
-    {"synapseUpdate",   &ModelSpecMerged::getSynapseUpdateArchetypeHashDigest,  {KernelSynapseDendriticDelayUpdate, KernelPresynapticUpdate, KernelPostsynapticUpdate, KernelSynapseDynamicsUpdate}}
+    {"synapseUpdate",   &ModelSpecMerged::getSynapseUpdateArchetypeHashDigest,  {KernelSynapseDendriticDelayUpdate, KernelPresynapticUpdate, KernelPostsynapticUpdate, KernelSynapseDynamicsUpdate, KernelSynapseArrivalUpdate}}
 };
 
 bool getKernelResourceUsage(CUmodule module, const std::string &kernelName, int &sharedMemBytes, int &numRegisters)
@@ -289,6 +289,10 @@ void calcGroupSizes(const CUDA::Preferences &preferences, const ModelSpecInterna
 
         if(!Utils::areTokensEmpty(s.second.getWUInitialiser().getSynapseDynamicsCodeTokens())) {
             groupSizes[KernelSynapseDynamicsUpdate].push_back(model.getBatchSize() * Backend::getNumSynapseDynamicsThreads(s.second));
+        }
+
+        if(!Utils::areTokensEmpty(s.second.getWUInitialiser().getPreArrivalSynCodeTokens())) {
+            groupSizes[KernelSynapseArrivalUpdate].push_back(model.getBatchSize() * Backend::getNumSynapseArrivalThreads(s.second));
         }
 
         // If synapse group has individual weights and needs device initialisation

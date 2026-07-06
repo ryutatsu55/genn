@@ -438,7 +438,8 @@ void BackendCUDAHIP::genNeuronUpdate(CodeStream &os, FileStreamCreator, ModelSpe
     // so subtract constant memory requirements of synapse group start ids from total constant memory
     const size_t synapseGroupStartIDSize = (getGroupStartIDSize(modelMerged.getMergedPresynapticUpdateGroups()) +
                                             getGroupStartIDSize(modelMerged.getMergedPostsynapticUpdateGroups()) +
-                                            getGroupStartIDSize(modelMerged.getMergedSynapseDynamicsGroups()));
+                                            getGroupStartIDSize(modelMerged.getMergedSynapseDynamicsGroups()) +
+                                            getGroupStartIDSize(modelMerged.getMergedSynapseArrivalGroups()));
     size_t totalConstMem = (getChosenDeviceSafeConstMemBytes() > synapseGroupStartIDSize) ? (getChosenDeviceSafeConstMemBytes() - synapseGroupStartIDSize) : 0;
     genMergedKernelDataStructures(os, totalConstMem, modelMerged.getMergedNeuronUpdateGroups(),
                                   [this](const NeuronGroupInternal &ng){ return padKernelSize(ng.getNumNeurons(), KernelNeuronUpdate); });
@@ -545,6 +546,29 @@ void BackendCUDAHIP::genSynapseUpdate(CodeStream &os, FileStreamCreator, ModelSp
         }
     }
 
+    // If any synapse groups require the per-synapse spike-arrival update
+    size_t idSynapseArrivalStart = 0;
+    if(!modelMerged.getMergedSynapseArrivalGroups().empty()) {
+        synapseUpdateEnv.getStream() << "extern \"C\" __global__ void " << KernelNames[KernelSynapseArrivalUpdate] << "(" << modelMerged.getModel().getTimePrecision().getName() << " t)" << std::endl;
+        {
+            CodeStream::Scope b(synapseUpdateEnv.getStream());
+
+            EnvironmentExternal funcEnv(synapseUpdateEnv);
+            funcEnv.add(model.getTimePrecision().addConst(), "t", "t");
+            funcEnv.add(model.getTimePrecision().addConst(), "dt",
+                        Type::writeNumeric(model.getDT(), model.getTimePrecision()));
+            funcEnv.getStream() << "const unsigned int id = " << getKernelBlockSize(KernelSynapseArrivalUpdate) << " * blockIdx.x + threadIdx.x; " << std::endl;
+            if(model.getBatchSize() > 1) {
+                funcEnv.add(Type::Uint32.addConst(), "batch", "batch",
+                            {funcEnv.addInitialiser("const unsigned int batch = blockIdx.y;")});
+            }
+            else {
+                funcEnv.add(Type::Uint32.addConst(), "batch", "0");
+            }
+            genSynapseArrivalKernel(funcEnv, modelMerged, memorySpaces, idSynapseArrivalStart);
+        }
+    }
+
     synapseUpdateEnv.getStream() << "void updateSynapses(" << modelMerged.getModel().getTimePrecision().getName() << " t)";
     {
         CodeStream::Scope b(synapseUpdateEnv.getStream());
@@ -577,6 +601,17 @@ void BackendCUDAHIP::genSynapseUpdate(CodeStream &os, FileStreamCreator, ModelSp
             synapseUpdateEnv.getStream() << "CHECK_RUNTIME_ERRORS(" << getRuntimePrefix() << "PeekAtLastError());" << std::endl;
         }
 
+        // Launch per-synapse spike-arrival update kernel (must run after presynaptic and before
+        // postsynaptic learning so learn-post sees this timestep's arrival spike times)
+        if(idSynapseArrivalStart > 0) {
+            CodeStream::Scope b(synapseUpdateEnv.getStream());
+            Timer t(synapseUpdateEnv.getStream(), "synapseArrivalUpdate", getRuntimePrefix(), model.isTimingEnabled());
+
+            genKernelDimensions(synapseUpdateEnv.getStream(), KernelSynapseArrivalUpdate, idSynapseArrivalStart, model.getBatchSize());
+            synapseUpdateEnv.getStream() << KernelNames[KernelSynapseArrivalUpdate] << "<<<grid, threads>>>(t);" << std::endl;
+            synapseUpdateEnv.getStream() << "CHECK_RUNTIME_ERRORS(" << getRuntimePrefix() << "PeekAtLastError());" << std::endl;
+        }
+
         // Launch postsynaptic update kernel
         if(idPostsynapticStart > 0) {
             CodeStream::Scope b(synapseUpdateEnv.getStream());
@@ -593,12 +628,14 @@ void BackendCUDAHIP::genSynapseUpdate(CodeStream &os, FileStreamCreator, ModelSp
     modelMerged.genMergedPresynapticUpdateGroupStructs(os, *this);
     modelMerged.genMergedPostsynapticUpdateGroupStructs(os, *this);
     modelMerged.genMergedSynapseDynamicsGroupStructs(os, *this);
+    modelMerged.genMergedSynapseArrivalGroupStructs(os, *this);
 
     // Generate arrays of merged structs and functions to push them
     genMergedStructArrayPush(os, modelMerged.getMergedSynapseDendriticDelayUpdateGroups());
     genMergedStructArrayPush(os, modelMerged.getMergedPresynapticUpdateGroups());
     genMergedStructArrayPush(os, modelMerged.getMergedPostsynapticUpdateGroups());
     genMergedStructArrayPush(os, modelMerged.getMergedSynapseDynamicsGroups());
+    genMergedStructArrayPush(os, modelMerged.getMergedSynapseArrivalGroups());
 
     // Generate preamble
     preambleHandler(os);
@@ -615,6 +652,9 @@ void BackendCUDAHIP::genSynapseUpdate(CodeStream &os, FileStreamCreator, ModelSp
 
     genMergedKernelDataStructures(os, totalConstMem, modelMerged.getMergedSynapseDynamicsGroups(),
                                   [this](const SynapseGroupInternal &sg){ return padKernelSize(getNumSynapseDynamicsThreads(sg), KernelSynapseDynamicsUpdate); });
+
+    genMergedKernelDataStructures(os, totalConstMem, modelMerged.getMergedSynapseArrivalGroups(),
+                                  [this](const SynapseGroupInternal &sg){ return padKernelSize(getNumSynapseArrivalThreads(sg), KernelSynapseArrivalUpdate); });
 
     os << synapseUpdateStream.str();
 
@@ -652,6 +692,7 @@ void BackendCUDAHIP::genCustomUpdate(CodeStream &os, FileStreamCreator, ModelSpe
     const size_t timestepGroupStartIDSize = (getGroupStartIDSize(modelMerged.getMergedPresynapticUpdateGroups()) +
                                              getGroupStartIDSize(modelMerged.getMergedPostsynapticUpdateGroups()) +
                                              getGroupStartIDSize(modelMerged.getMergedSynapseDynamicsGroups()) +
+                                             getGroupStartIDSize(modelMerged.getMergedSynapseArrivalGroups()) +
                                              getGroupStartIDSize(modelMerged.getMergedNeuronUpdateGroups()));
     size_t totalConstMem = (getChosenDeviceSafeConstMemBytes() > timestepGroupStartIDSize) ? (getChosenDeviceSafeConstMemBytes() - timestepGroupStartIDSize) : 0;
 
@@ -1524,6 +1565,7 @@ BackendCUDAHIP::MemorySpaces BackendCUDAHIP::getMergedGroupMemorySpaces(const Mo
                                      getGroupStartIDSize(modelMerged.getMergedPresynapticUpdateGroups()) +
                                      getGroupStartIDSize(modelMerged.getMergedPostsynapticUpdateGroups()) +
                                      getGroupStartIDSize(modelMerged.getMergedSynapseDynamicsGroups()) +
+                                     getGroupStartIDSize(modelMerged.getMergedSynapseArrivalGroups()) +
                                      getGroupStartIDSize(modelMerged.getMergedCustomUpdateGroups()) +
                                      getGroupStartIDSize(modelMerged.getMergedCustomUpdateWUGroups()) +
                                      getGroupStartIDSize(modelMerged.getMergedCustomUpdateTransposeWUGroups()));
