@@ -192,6 +192,10 @@ public:
     //! Does synapse group need to handle 'true' spikes?
     bool isPreSpikeRequired() const;
 
+    //! Does synapse group use the per-synapse spike-arrival mechanism (pre_arrival_syn_code)?
+    /*! Like a presynaptic spike consumer, this needs the source neuron to record spikes into a queue. */
+    bool isPreArrivalRequired() const;
+
     //! Does synapse group need to handle presynaptic spike-like events?
     bool isPreSpikeEventRequired() const;
 

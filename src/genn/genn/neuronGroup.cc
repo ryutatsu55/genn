@@ -492,7 +492,7 @@ void NeuronGroup::fusePrePostSynapses(bool fusePSM, bool fusePrePostWUM)
     std::copy_if(getInSyn().cbegin(), getInSyn().cend(), std::back_inserter(synWithSpike),
                  [](SynapseGroupInternal *sg) { return sg->isPostSpikeRequired(); });
     std::copy_if(getOutSyn().cbegin(), getOutSyn().cend(), std::back_inserter(synWithSpike),
-                 [](SynapseGroupInternal *sg) { return sg->isPreSpikeRequired(); });
+                 [](SynapseGroupInternal *sg) { return sg->isPreSpikeRequired() || sg->isPreArrivalRequired(); });
     
     // If there are any, fuse together
     if(!synWithSpike.empty()) {

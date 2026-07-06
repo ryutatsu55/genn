@@ -4767,6 +4767,10 @@ and synapse variables are not accesible from within this code)doc";
 
 static const char *__doc_WeightUpdateModels_Base_getPreSpikeSynCode = R"doc(Gets code run when a presynaptic spike is received at the synapse)doc";
 
+static const char *__doc_WeightUpdateModels_Base_getPreArrivalSynCode = R"doc(Gets code run per-synapse when a presynaptic spike arrives after its per-synapse delay)doc";
+
+static const char *__doc_WeightUpdateModels_Base_getArrivalDelayVar = R"doc(Gets the name of the per-synapse variable holding the arrival delay in timesteps)doc";
+
 static const char *__doc_WeightUpdateModels_Base_getPreVar = R"doc(Find the named presynaptic variable)doc";
 
 static const char *__doc_WeightUpdateModels_Base_getPreVars =

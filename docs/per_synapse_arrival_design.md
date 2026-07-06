@@ -194,7 +194,20 @@ SNN_sim 用 GeNN fork(5.4.0) に、**per-synapse 不均一遅延の「到着時�
   synAddress として学習カーネル内で利用可能, arrival カーネルの id_syn と同じ per-synapse arrST を index）。
   arrival overload からは重複削除。akita の `post_spike_syn_code`（`dt = t - st_pre`）を
   `st_pre_axon` に置換すれば per-synapse 遅延で正しい Δt になる。libgenn.a＋CPU backend フル make 通過。
-- **[未] GPU 実機ビルド/テスト**：`src/genn/backends/cuda`（nvcc）＋pygenn 再ビルド＋akita 実機検証。
+- **[済] CPU 実機テスト（2026-07-06）**：pygenn 再ビルド（CPU-only）＋小モデルで到着機構を初検証。
+  end-to-end で判明・修正した配線バグ:
+  1. runtime.cc: allocate の merged group push ループに arrival 群を追加（未追加だと struct 未populate→segfault）。
+  2. generateRunner.cc: arrival 群の `m.generateRunner`（EXPORT_FUNC push 宣言, dlsym 可視化）＋timer。
+     未追加だと `Cannot find symbol pushMergedSynapseArrivalGroup0ToDevice`。
+  3. synapseGroup.cc finalise: source neuron に `setSpikeQueueRequired()`（spike を per-slot 記録）。
+  4. neuronGroup.cc: source の fused-spike 集合に arrival 群を含める（`isPreArrivalRequired()` 新設）。
+     未追加だと srcSpk 未確保→`unordered_map::at`。
+  5. pygenn docStrings.h: 新メソッド2つの doc 定数（WRAP_NS_METHOD の DOC() 用）。
+  - **検証結果（decisive）**: 遅延 d=0..3 で「重み更新の到着step」＝「dendritic delay 電流の到着step」が
+    完全一致（te+d+1, GeNN の最小1step規約）。**decision 48（電流と重み更新の到着step一致）を実機で確認**。
+    テスト: scratchpad/test_arrival.py（到着dispatch）, test_arrival2.py（電流一致）。
+  - 注: GeNN 規約により最小1step（axonalDelaySteps=0 でも +1）。d=0→te+1。電流も同じなので整合。
+- **[未] reset / st_pre_axon の実機確認 ＋ GPU（nvcc backends/cuda）＋ akita 検証**。
 
 ### ビルド確認済みコマンド（CPU codegen チェックポイント）
 ```

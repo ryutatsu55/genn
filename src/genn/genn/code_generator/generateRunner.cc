@@ -197,6 +197,12 @@ void GeNN::CodeGenerator::generateRunner(const filesystem::path &outputPath, Mod
                              runnerStepTimeFinalise, "synapseDynamics", true);
         }
 
+        // Add per-synapse spike-arrival update timer if required
+        if(!modelMerged.getMergedSynapseArrivalGroups().empty()) {
+            backend.genTimer(definitionsVar, runnerVarDecl, runnerVarAlloc, runnerVarFree,
+                             runnerStepTimeFinalise, "synapseArrivalUpdate", true);
+        }
+
         // Add timers for each custom update group
         // **NOTE** no need for backend-specific state of host time
         for(const auto &g : customUpdateGroups) {
@@ -399,6 +405,11 @@ void GeNN::CodeGenerator::generateRunner(const filesystem::path &outputPath, Mod
 
     // Loop through synapse dynamics groups
     for(const auto &m : modelMerged.getMergedSynapseDynamicsGroups()) {
+        m.generateRunner(backend, definitions);
+    }
+
+    // Loop through per-synapse spike-arrival groups
+    for(const auto &m : modelMerged.getMergedSynapseArrivalGroups()) {
         m.generateRunner(backend, definitions);
     }
 

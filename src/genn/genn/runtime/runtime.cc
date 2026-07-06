@@ -607,6 +607,12 @@ void Runtime::allocate(std::optional<size_t> numRecordingTimesteps)
         pushMergedGroup(m);
     }
 
+    // Push per-synapse spike-arrival groups
+    for(const auto &m : m_ModelMerged.get().getMergedSynapseArrivalGroups()) {
+        addMergedArrays(m);
+        pushMergedGroup(m);
+    }
+
     // Push neuron groups whose previous spike times need resetting
     for(const auto &m : m_ModelMerged.get().getMergedNeuronPrevSpikeTimeUpdateGroups()) {
         addMergedArrays(m);

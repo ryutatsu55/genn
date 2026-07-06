@@ -199,6 +199,11 @@ bool SynapseGroup::isPreSpikeRequired() const
     return !Utils::areTokensEmpty(getWUInitialiser().getPreSpikeSynCodeTokens());
 }
 //----------------------------------------------------------------------------
+bool SynapseGroup::isPreArrivalRequired() const
+{
+    return !Utils::areTokensEmpty(getWUInitialiser().getPreArrivalSynCodeTokens());
+}
+//----------------------------------------------------------------------------
 bool SynapseGroup::isPreSpikeEventRequired() const
 {
      return !Utils::areTokensEmpty(getWUInitialiser().getPreEventSynCodeTokens());
@@ -560,7 +565,10 @@ void SynapseGroup::finalise(double dt)
             throw std::runtime_error("Synapse group '" + getName() + "' uses a weight update model with per-synapse "
                                      "arrival code (pre_arrival_syn_code) but maximum dendritic delay timesteps has not been set");
         }
+        // The arrival kernel reads the source neuron's true-spike queue at offset k = 0..maxDelay-1, so the
+        // source neuron must record spikes into a queue deep enough to cover the maximum per-synapse delay.
         m_SrcNeuronGroup->checkNumDelaySlots(getMaxDendriticDelayTimesteps());
+        m_SrcNeuronGroup->setSpikeQueueRequired();
     }
 
      // If weight update uses dendritic delay but maximum number of delay timesteps hasn't been specified
