@@ -279,9 +279,15 @@ size_t BackendSIMT::getNumSynapseDynamicsThreads(const SynapseGroupInternal &sg)
 //--------------------------------------------------------------------------
 size_t BackendSIMT::getNumSynapseArrivalThreads(const SynapseGroupInternal &sg)
 {
-    // One thread per potential presynaptic spike in a queue slot (C-a: PreSpan-style, outer k loop).
-    // The worst case is every source neuron firing in the same slot.
-    return (size_t)sg.getSrcNeuronGroup()->getNumNeurons();
+    // numThreadsPerSpike threads per potential presynaptic spike in a queue slot (PreSpan-style,
+    // outer k loop). The worst case is every source neuron firing in the same slot.
+    //
+    // With one thread per spike the kernel is "narrow and deep": only as many threads do work as
+    // there are spikes in the queue slot (a few tens), and each walks its whole row (maxConnections
+    // synapses) through dependent random global accesses whose latency nothing hides. Splitting each
+    // spike over numThreadsPerSpike threads transposes that into the "wide and shallow" shape the
+    // presynaptic kernel already uses, and makes the per-delay-bucket accesses coalesced.
+    return (size_t)sg.getSrcNeuronGroup()->getNumNeurons() * (size_t)sg.getNumThreadsPerSpike();
 }
 //--------------------------------------------------------------------------
 size_t BackendSIMT::getNumConnectivityInitThreads(const SynapseGroupInternal &sg)
@@ -893,20 +899,73 @@ void BackendSIMT::genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpe
             // Number of delay slots in the source neuron's spike queue (compile-time constant)
             const unsigned int numSrcDelaySlots = sg.getArchetype().getSrcNeuronGroup()->getNumDelaySlots();
 
-            // This thread processes the "spike"-th entry of whichever queue slot we read below
-            groupEnv.printLine("const unsigned int spike = $(id);");
+            // Each spike is handled by numThreadsPerSpike consecutive threads, which split the
+            // delay bucket between them below. Consecutive threads then read consecutive entries
+            // of the delay-sorted permutation, so the accesses coalesce.
+            const unsigned int numThreadsPerSpike = sg.getArchetype().getNumThreadsPerSpike();
+            if(numThreadsPerSpike > 1) {
+                groupEnv.printLine("const unsigned int spike = $(id) / " + std::to_string(numThreadsPerSpike) + ";");
+                groupEnv.printLine("const unsigned int thread = $(id) % " + std::to_string(numThreadsPerSpike) + ";");
+            }
+            else {
+                groupEnv.printLine("const unsigned int spike = $(id);");
+            }
+
+            // The spike queue pointer does not change during the kernel, so read it once rather than
+            // once per delay slot: the loop below runs for every thread, including the majority that
+            // find no work, so a global load in its body costs more than all the useful work.
+            groupEnv.printLine("const unsigned int arrQuePtr = *$(_src_spk_que_ptr) + " + std::to_string(numSrcDelaySlots) + ";");
+
+            // Bound the scan below. The grid is sized for the worst case (every source neuron firing
+            // into one queue slot), so with realistic firing rates the overwhelming majority of threads
+            // have a spike index beyond every slot's spike count and no work at all -- yet they would
+            // still walk all maxArrivalDelay slots to discover that. Compute the largest spike count
+            // over the delay slots once per block, cooperatively, and let those threads exit at once.
+            // The guard in genGroup() is on the padded group size, which is a multiple of the block
+            // size, so no block straddles a group boundary and these barriers are uniform.
+            const size_t blockSize = getKernelBlockSize(KernelSynapseArrivalUpdate);
+            groupEnv.getStream() << "__shared__ unsigned int shArrMaxSpk;" << std::endl;
+            groupEnv.getStream() << "if(" << getThreadID() << " == 0)";
+            {
+                CodeStream::Scope b(groupEnv.getStream());
+                groupEnv.getStream() << "shArrMaxSpk = 0;" << std::endl;
+            }
+            genSharedMemBarrier(groupEnv.getStream());
+            groupEnv.getStream() << "for(unsigned int k = " << getThreadID() << "; k < "
+                                 << groupEnv["_max_arrival_delay"] << "; k += " << blockSize << ")";
+            {
+                CodeStream::Scope b(groupEnv.getStream());
+                EnvironmentGroupMergedField<SynapseArrivalGroupMerged> scanEnv(groupEnv, sg);
+                scanEnv.printLine("const unsigned int scanSlotRaw = arrQuePtr - k;");
+                scanEnv.printLine("const unsigned int scanSlot = (scanSlotRaw >= " + std::to_string(numSrcDelaySlots)
+                                  + ") ? (scanSlotRaw - " + std::to_string(numSrcDelaySlots) + ") : scanSlotRaw;");
+                if(batchSize > 1) {
+                    scanEnv.printLine("atomicMax(&shArrMaxSpk, $(_src_spk_cnt)[($(batch) * "
+                                      + std::to_string(numSrcDelaySlots) + ") + scanSlot]);");
+                }
+                else {
+                    scanEnv.printLine("atomicMax(&shArrMaxSpk, $(_src_spk_cnt)[scanSlot]);");
+                }
+            }
+            genSharedMemBarrier(groupEnv.getStream());
 
             // Loop over per-synapse delays d = k (0-based): spikes emitted k timesteps ago arrive this
             // timestep at synapses whose delay == k. Arrival step = emission + d, matching the dendritic
             // delay current delivery (offset k into the source spike queue).
+            groupEnv.getStream() << "if(spike < shArrMaxSpk)" << std::endl;
+            CodeStream::Scope bScan(groupEnv.getStream());
             groupEnv.getStream() << "for(unsigned int k = 0; k < " << groupEnv["_max_arrival_delay"] << "; k++)";
             {
                 CodeStream::Scope bk(groupEnv.getStream());
                 EnvironmentGroupMergedField<SynapseArrivalGroupMerged> kEnv(groupEnv, sg);
 
-                // Queue slot k timesteps in the past (k == 0 is the current timestep's slot)
-                kEnv.printLine("const unsigned int arrivalSlot = ((*$(_src_spk_que_ptr)) + " + std::to_string(numSrcDelaySlots)
-                               + " - k) % " + std::to_string(numSrcDelaySlots) + ";");
+                // Queue slot k timesteps in the past (k == 0 is the current timestep's slot).
+                // checkNumDelaySlots() guarantees maxArrivalDelay <= numSrcDelaySlots, so
+                // arrQuePtr - k lies in [0, 2 * numSrcDelaySlots) and one conditional subtract
+                // replaces the integer modulo (which costs ~20 cycles in this hot loop).
+                kEnv.printLine("const unsigned int arrivalSlotRaw = arrQuePtr - k;");
+                kEnv.printLine("const unsigned int arrivalSlot = (arrivalSlotRaw >= " + std::to_string(numSrcDelaySlots)
+                               + ") ? (arrivalSlotRaw - " + std::to_string(numSrcDelaySlots) + ") : arrivalSlotRaw;");
 
                 // Batched spike-queue offsets
                 if(batchSize > 1) {
@@ -930,7 +989,13 @@ void BackendSIMT::genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpe
                     kEnv.printLine("const unsigned int arrStart = $(_arr_offset)[arrOffBase + k];");
                     kEnv.printLine("const unsigned int arrEnd = $(_arr_offset)[arrOffBase + k + 1];");
 
-                    kEnv.getStream() << "for(unsigned int i = arrStart; i < arrEnd; i++)";
+                    if(numThreadsPerSpike > 1) {
+                        kEnv.getStream() << "for(unsigned int i = arrStart + thread; i < arrEnd; i += "
+                                         << numThreadsPerSpike << ")";
+                    }
+                    else {
+                        kEnv.getStream() << "for(unsigned int i = arrStart; i < arrEnd; i++)";
+                    }
                     {
                         CodeStream::Scope bi(kEnv.getStream());
                         EnvironmentGroupMergedField<SynapseArrivalGroupMerged> synEnv(kEnv, sg);
