@@ -333,6 +333,7 @@ public:
     double getPresynapticUpdateTime() const{ return *(double*)getSymbol("presynapticUpdateTime"); }
     double getPostsynapticUpdateTime() const{ return *(double*)getSymbol("postsynapticUpdateTime"); }
     double getSynapseDynamicsTime() const{ return *(double*)getSymbol("synapseDynamicsTime"); }
+    double getSynapseArrivalUpdateTime() const{ return *(double*)getSymbol("synapseArrivalUpdateTime"); }
     double getInitSparseTime() const{ return *(double*)getSymbol("initSparseTime"); }
     double getCustomUpdateTime(const std::string &name) const{ return *(double*)getSymbol("customUpdate" + name + "Time"); }
     double getCustomUpdateTransposeTime(const std::string &name) const{ return *(double*)getSymbol("customUpdate" + name + "TransposeTime"); }

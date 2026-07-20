@@ -320,6 +320,12 @@ class GeNNModel(ModelSpec):
         return self._runtime.synapse_dynamics_time
 
     @property
+    def synapse_arrival_update_time(self) -> float:
+        """Time in seconds spent in the per-synapse spike-arrival kernel.
+        Only available if :attr:`.ModelSpec.timing_enabled` is set """
+        return self._runtime.synapse_arrival_update_time
+
+    @property
     def init_sparse_time(self) -> float:
         """Time in seconds spent in sparse initialisation kernel.
         Only available if :attr:`.ModelSpec.timing_enabled` is set """

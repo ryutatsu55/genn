@@ -164,6 +164,7 @@ void GeNN::CodeGenerator::generateRunner(const filesystem::path &outputPath, Mod
     genHostScalar(definitionsVar, runnerVarDecl, Type::Double, "presynapticUpdateTime", "0.0");
     genHostScalar(definitionsVar, runnerVarDecl, Type::Double, "postsynapticUpdateTime", "0.0");
     genHostScalar(definitionsVar, runnerVarDecl, Type::Double, "synapseDynamicsTime", "0.0");
+    genHostScalar(definitionsVar, runnerVarDecl, Type::Double, "synapseArrivalUpdateTime", "0.0");
 
     // Generate variables to store total elapsed time for each custom update group
     for(const auto &g : customUpdateGroups) {
