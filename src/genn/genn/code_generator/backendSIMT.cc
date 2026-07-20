@@ -883,8 +883,14 @@ void BackendSIMT::genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpe
                                           BackendBase::MemorySpaces &memorySpaces, size_t &idStart) const
 {
     // Parallelise over synapse groups whose weight update models have per-synapse arrival code.
-    // C-a strategy: one thread per potential presynaptic spike (like PreSpan), with an outer loop
-    // over per-synapse delay k = 1..maxArrivalDelay reading the source spike queue slot t-k.
+    //
+    // The work of one timestep is the set of (delay k, spike) pairs whose arrival lands on this
+    // step: for each k, every spike sitting in the source queue slot t-k contributes the delay-k
+    // bucket of its row. Rather than have every thread rediscover that set by walking all
+    // maxArrivalDelay slots, each block builds the exclusive prefix sum of the slots' spike counts
+    // in shared memory and every thread maps its own flat work index straight onto a (k, spike)
+    // pair by binary searching it. Threads with no work then exit on a single comparison instead
+    // of a maxArrivalDelay-long loop, and the kernel's cost stops scaling with the maximum delay.
     idStart = 0;
     genParallelGroup<SynapseArrivalGroupMerged>(
         env, modelMerged, memorySpaces, idStart, &ModelSpecMerged::genMergedSynapseArrivalGroups,
@@ -899,38 +905,35 @@ void BackendSIMT::genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpe
             // Number of delay slots in the source neuron's spike queue (compile-time constant)
             const unsigned int numSrcDelaySlots = sg.getArchetype().getSrcNeuronGroup()->getNumDelaySlots();
 
-            // Each spike is handled by numThreadsPerSpike consecutive threads, which split the
-            // delay bucket between them below. Consecutive threads then read consecutive entries
+            // Each (k, spike) pair is handled by numThreadsPerSpike consecutive threads, which split
+            // the delay bucket between them below. Consecutive threads then read consecutive entries
             // of the delay-sorted permutation, so the accesses coalesce.
             const unsigned int numThreadsPerSpike = sg.getArchetype().getNumThreadsPerSpike();
             if(numThreadsPerSpike > 1) {
-                groupEnv.printLine("const unsigned int spike = $(id) / " + std::to_string(numThreadsPerSpike) + ";");
+                groupEnv.printLine("const unsigned int arrItem0 = $(id) / " + std::to_string(numThreadsPerSpike) + ";");
                 groupEnv.printLine("const unsigned int thread = $(id) % " + std::to_string(numThreadsPerSpike) + ";");
             }
             else {
-                groupEnv.printLine("const unsigned int spike = $(id);");
+                groupEnv.printLine("const unsigned int arrItem0 = $(id);");
             }
 
-            // The spike queue pointer does not change during the kernel, so read it once rather than
-            // once per delay slot: the loop below runs for every thread, including the majority that
-            // find no work, so a global load in its body costs more than all the useful work.
+            // The spike queue pointer does not change during the kernel, so read it once.
             groupEnv.printLine("const unsigned int arrQuePtr = *$(_src_spk_que_ptr) + " + std::to_string(numSrcDelaySlots) + ";");
 
-            // Bound the scan below. The grid is sized for the worst case (every source neuron firing
-            // into one queue slot), so with realistic firing rates the overwhelming majority of threads
-            // have a spike index beyond every slot's spike count and no work at all -- yet they would
-            // still walk all maxArrivalDelay slots to discover that. Compute the largest spike count
-            // over the delay slots once per block, cooperatively, and let those threads exit at once.
+            // Build the exclusive prefix sum of the delay slots' spike counts in shared memory, once
+            // per block: arrScan[k] is the flat index of the first work item with delay k, and
+            // arrScan[maxArrivalDelay] is the total number of work items this timestep. Sizing the
+            // array needs a compile-time bound, so take the largest maximum delay in the merged group
+            // (the field itself is per-group and may differ between its members).
+            unsigned int maxArrivalDelayBound = 0;
+            for(const auto &g : sg.getGroups()) {
+                maxArrivalDelayBound = std::max(maxArrivalDelayBound, g.get().getMaxDendriticDelayTimesteps());
+            }
+
             // The guard in genGroup() is on the padded group size, which is a multiple of the block
             // size, so no block straddles a group boundary and these barriers are uniform.
             const size_t blockSize = getKernelBlockSize(KernelSynapseArrivalUpdate);
-            groupEnv.getStream() << "__shared__ unsigned int shArrMaxSpk;" << std::endl;
-            groupEnv.getStream() << "if(" << getThreadID() << " == 0)";
-            {
-                CodeStream::Scope b(groupEnv.getStream());
-                groupEnv.getStream() << "shArrMaxSpk = 0;" << std::endl;
-            }
-            genSharedMemBarrier(groupEnv.getStream());
+            groupEnv.getStream() << "__shared__ unsigned int shArrScan[" << (maxArrivalDelayBound + 1) << "];" << std::endl;
             groupEnv.getStream() << "for(unsigned int k = " << getThreadID() << "; k < "
                                  << groupEnv["_max_arrival_delay"] << "; k += " << blockSize << ")";
             {
@@ -940,47 +943,80 @@ void BackendSIMT::genSynapseArrivalKernel(EnvironmentExternalBase &env, ModelSpe
                 scanEnv.printLine("const unsigned int scanSlot = (scanSlotRaw >= " + std::to_string(numSrcDelaySlots)
                                   + ") ? (scanSlotRaw - " + std::to_string(numSrcDelaySlots) + ") : scanSlotRaw;");
                 if(batchSize > 1) {
-                    scanEnv.printLine("atomicMax(&shArrMaxSpk, $(_src_spk_cnt)[($(batch) * "
-                                      + std::to_string(numSrcDelaySlots) + ") + scanSlot]);");
+                    scanEnv.printLine("shArrScan[k] = $(_src_spk_cnt)[($(batch) * "
+                                      + std::to_string(numSrcDelaySlots) + ") + scanSlot];");
                 }
                 else {
-                    scanEnv.printLine("atomicMax(&shArrMaxSpk, $(_src_spk_cnt)[scanSlot]);");
+                    scanEnv.printLine("shArrScan[k] = $(_src_spk_cnt)[scanSlot];");
                 }
             }
             genSharedMemBarrier(groupEnv.getStream());
-
-            // Loop over per-synapse delays d = k (0-based): spikes emitted k timesteps ago arrive this
-            // timestep at synapses whose delay == k. Arrival step = emission + d, matching the dendritic
-            // delay current delivery (offset k into the source spike queue).
-            groupEnv.getStream() << "if(spike < shArrMaxSpk)" << std::endl;
-            CodeStream::Scope bScan(groupEnv.getStream());
-            groupEnv.getStream() << "for(unsigned int k = 0; k < " << groupEnv["_max_arrival_delay"] << "; k++)";
+            groupEnv.getStream() << "if(" << getThreadID() << " == 0)";
             {
-                CodeStream::Scope bk(groupEnv.getStream());
-                EnvironmentGroupMergedField<SynapseArrivalGroupMerged> kEnv(groupEnv, sg);
-
-                // Queue slot k timesteps in the past (k == 0 is the current timestep's slot).
-                // checkNumDelaySlots() guarantees maxArrivalDelay <= numSrcDelaySlots, so
-                // arrQuePtr - k lies in [0, 2 * numSrcDelaySlots) and one conditional subtract
-                // replaces the integer modulo (which costs ~20 cycles in this hot loop).
-                kEnv.printLine("const unsigned int arrivalSlotRaw = arrQuePtr - k;");
-                kEnv.printLine("const unsigned int arrivalSlot = (arrivalSlotRaw >= " + std::to_string(numSrcDelaySlots)
-                               + ") ? (arrivalSlotRaw - " + std::to_string(numSrcDelaySlots) + ") : arrivalSlotRaw;");
-
-                // Batched spike-queue offsets
-                if(batchSize > 1) {
-                    kEnv.printLine("const unsigned int arrivalCntSlot = ($(batch) * " + std::to_string(numSrcDelaySlots) + ") + arrivalSlot;");
-                    kEnv.printLine("const unsigned int arrivalSpkOffset = (($(batch) * " + std::to_string(numSrcDelaySlots) + ") + arrivalSlot) * $(num_pre);");
-                }
-                else {
-                    kEnv.printLine("const unsigned int arrivalCntSlot = arrivalSlot;");
-                    kEnv.printLine("const unsigned int arrivalSpkOffset = arrivalSlot * $(num_pre);");
-                }
-
-                kEnv.print("if(spike < $(_src_spk_cnt)[arrivalCntSlot])");
+                CodeStream::Scope b(groupEnv.getStream());
+                // Serial scan of at most a few hundred shared-memory words, once per block. Cheap
+                // next to the global loads it replaces, and simpler than a parallel scan at this size.
+                groupEnv.getStream() << "unsigned int arrAcc = 0;" << std::endl;
+                groupEnv.print("for(unsigned int k = 0; k < $(_max_arrival_delay); k++)");
                 {
-                    CodeStream::Scope bs(kEnv.getStream());
+                    CodeStream::Scope b2(groupEnv.getStream());
+                    groupEnv.getStream() << "const unsigned int arrCount = shArrScan[k];" << std::endl;
+                    groupEnv.getStream() << "shArrScan[k] = arrAcc;" << std::endl;
+                    groupEnv.getStream() << "arrAcc += arrCount;" << std::endl;
+                }
+                groupEnv.print("shArrScan[$(_max_arrival_delay)] = arrAcc;");
+                groupEnv.getStream() << std::endl;
+            }
+            genSharedMemBarrier(groupEnv.getStream());
+            groupEnv.print("const unsigned int arrNumItems = shArrScan[$(_max_arrival_delay)];");
+            groupEnv.getStream() << std::endl;
 
+            // The grid covers num_pre work items, which is ample in any realistic regime but not a
+            // bound: a burst can put more than num_pre spikes into the last maxArrivalDelay slots.
+            // Stride through the items rather than assuming they fit, so arrivals can never be
+            // silently dropped. Padded threads (arrItem0 >= num_pre) must be excluded or they would
+            // duplicate work that the strided loop already covers.
+            groupEnv.print("if(arrItem0 < $(num_pre))");
+            {
+                CodeStream::Scope bItemGuard(groupEnv.getStream());
+                groupEnv.print("for(unsigned int arrItem = arrItem0; arrItem < arrNumItems; arrItem += $(num_pre))");
+                {
+                    CodeStream::Scope bk(groupEnv.getStream());
+                    EnvironmentGroupMergedField<SynapseArrivalGroupMerged> kEnv(groupEnv, sg);
+
+                    // Map the flat work index onto (delay k, spike) by binary searching the prefix sum:
+                    // find the largest k with arrScan[k] <= arrItem. Empty slots leave equal adjacent
+                    // entries, and the search naturally lands on the last of a run, which is the
+                    // non-empty one. Entirely in shared memory, so no global latency on this path.
+                    kEnv.print("unsigned int arrLo = 0, arrHi = $(_max_arrival_delay);");
+                    kEnv.getStream() << std::endl;
+                    kEnv.getStream() << "while(arrLo + 1 < arrHi)";
+                    {
+                        CodeStream::Scope bSearch(kEnv.getStream());
+                        kEnv.getStream() << "const unsigned int arrMid = (arrLo + arrHi) / 2;" << std::endl;
+                        kEnv.getStream() << "if(shArrScan[arrMid] <= arrItem) arrLo = arrMid; else arrHi = arrMid;" << std::endl;
+                    }
+                    kEnv.getStream() << "const unsigned int k = arrLo;" << std::endl;
+                    kEnv.getStream() << "const unsigned int spike = arrItem - shArrScan[k];" << std::endl;
+
+                    // Queue slot k timesteps in the past (k == 0 is the current timestep's slot).
+                    // checkNumDelaySlots() guarantees maxArrivalDelay <= numSrcDelaySlots, so
+                    // arrQuePtr - k lies in [0, 2 * numSrcDelaySlots) and one conditional subtract
+                    // replaces the integer modulo.
+                    kEnv.printLine("const unsigned int arrivalSlotRaw = arrQuePtr - k;");
+                    kEnv.printLine("const unsigned int arrivalSlot = (arrivalSlotRaw >= " + std::to_string(numSrcDelaySlots)
+                                   + ") ? (arrivalSlotRaw - " + std::to_string(numSrcDelaySlots) + ") : arrivalSlotRaw;");
+
+                    // Batched spike-queue offset
+                    if(batchSize > 1) {
+                        kEnv.printLine("const unsigned int arrivalSpkOffset = (($(batch) * " + std::to_string(numSrcDelaySlots) + ") + arrivalSlot) * $(num_pre);");
+                    }
+                    else {
+                        kEnv.printLine("const unsigned int arrivalSpkOffset = arrivalSlot * $(num_pre);");
+                    }
+
+                    // spike < the slot's spike count by construction of the prefix sum, so unlike the
+                    // scanning version there is no bounds check to make here.
                     kEnv.printLine("const unsigned int preInd = $(_src_spk)[arrivalSpkOffset + spike];");
 
                     // Range of delay-sorted synapses in row preInd that have delay == k
