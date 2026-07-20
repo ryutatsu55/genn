@@ -456,6 +456,15 @@ class SynapseGroupMixin(GroupMixin):
             max_row_length = int(np.amax(row_lengths))
             self.max_connections = max_row_length
 
+            # Derive the maximum column length the same way. Left unset it defaults to the
+            # number of source neurons, which sizes both the postsynaptic kernel's grid and
+            # the remap table as if every column were fully connected: on sparse connectivity
+            # that is a large factor of wasted threads and memory (20-80x on a spatially
+            # connected cortical model). The connectivity is right here, so measure it.
+            col_lengths = np.bincount(post_indices,
+                                      minlength=self.trg.num_neurons)
+            self.max_source_connections = int(np.amax(col_lengths))
+
             # Set ind to sorted postsynaptic indices
             self.ind = post_indices[self.synapse_order]
 
