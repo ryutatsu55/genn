@@ -33,6 +33,22 @@ size_t getNumMergedGroupThreads(const std::vector<T> &groups, G getNumThreads)
 //--------------------------------------------------------------------------
 namespace GeNN::CodeGenerator
 {
+namespace
+{
+// How many postsynaptic spikes the learn-post kernel processes concurrently.
+//
+// The kernel is otherwise parallel only over the length of a column, and loops over the
+// timestep's spikes serially. On sparse connectivity that is a few hundred to a couple of
+// thousand threads -- well under one warp per SM on a modern device -- so its runtime is set
+// by memory latency that nothing is left resident to hide. Splitting the spikes over this
+// many thread groups multiplies the resident warps by the same factor.
+//
+// 32 is chosen to be large enough to fill the device at realistic column lengths while keeping
+// the grid modest: threads = colStride * this, and threads whose spike subset is empty exit on
+// the loop condition.
+constexpr unsigned int postsynapticSpikeParallelism = 32;
+}
+//--------------------------------------------------------------------------
 const char *BackendSIMT::KernelNames[KernelMax] = {
     "updateNeuronsKernel",
     "updatePresynapticKernel",
@@ -258,11 +274,13 @@ size_t BackendSIMT::getNumPresynapticUpdateThreads(const SynapseGroupInternal &s
 //--------------------------------------------------------------------------
 size_t BackendSIMT::getNumPostsynapticUpdateThreads(const SynapseGroupInternal &sg)
 {
+    // One thread per column entry, times postsynapticSpikeParallelism so that this timestep's
+    // spikes are processed concurrently rather than in a serial loop (see the constant's comment).
     if(sg.getMatrixType() & SynapseMatrixConnectivity::SPARSE) {
-        return sg.getMaxSourceConnections();
+        return (size_t)sg.getMaxSourceConnections() * postsynapticSpikeParallelism;
     }
     else {
-        return sg.getSrcNeuronGroup()->getNumNeurons();
+        return (size_t)sg.getSrcNeuronGroup()->getNumNeurons() * postsynapticSpikeParallelism;
     }
 }
 //--------------------------------------------------------------------------
@@ -782,11 +800,8 @@ void BackendSIMT::genPostsynapticUpdateKernel(EnvironmentExternalBase &env, Mode
 {
     EnvironmentExternal kernelEnv(env);
 
-    // Shared memory for column length and spikes
-    kernelEnv.add(Type::Void, "_sh_col_length", "shColLength",
-                  {kernelEnv.addInitialiser(getSharedPrefix() + "unsigned int shColLength[" + std::to_string(getKernelBlockSize(KernelPostsynapticUpdate)) + "];")});
-    kernelEnv.add(Type::Void, "_sh_spk", "shSpk",
-                  {kernelEnv.addInitialiser(getSharedPrefix() + "unsigned int shSpk[" + std::to_string(getKernelBlockSize(KernelPostsynapticUpdate)) + "];")});
+    // No shared memory: the spike queue entries this kernel reads are few and warp-uniform, so
+    // caching them (and synchronising around it) is not worth the occupancy it costs.
 
     // Parallelise over postsynaptic update groups
     idStart = 0;
@@ -2018,71 +2033,71 @@ void BackendSIMT::genPostsynapticUpdate(EnvironmentExternalBase &env, Postsynapt
                         : sg.getArchetype().getTrgNeuronGroup()->isSpikeEventQueueRequired());
 
     env.printLine("const unsigned int numSpikes = $(_trg_spk_cnt" + eventSuffix + ")[" + sg.getPostSlot(delay, batchSize) + "];");
-            
-    env.getStream() << "const unsigned int numSpikeBlocks = (numSpikes + " << getKernelBlockSize(KernelPostsynapticUpdate) - 1 << ") / " << getKernelBlockSize(KernelPostsynapticUpdate) << ";" << std::endl;
-    env.getStream() << "for (unsigned int r = 0; r < numSpikeBlocks; r++)";
+
+    // Split the thread id into which column entry to handle and which subset of this timestep's
+    // spikes to handle. Consecutive threads differ in the column entry, so the remap and synaptic
+    // variable reads still coalesce exactly as they did when the grid was one thread per column
+    // entry -- the spike loop is simply no longer serial across the whole kernel.
+    const std::string parallelism = std::to_string(postsynapticSpikeParallelism);
+    env.print("const unsigned int postSpikeSub = $(id) / $(_col_stride);");
+    env.getStream() << std::endl;
+    env.print("const unsigned int postIdCol = $(id) % $(_col_stride);");
+    env.getStream() << std::endl;
+
+    // Threads added by padding the grid would otherwise repeat a subset another thread already
+    // covers, since the loop below strides by postsynapticSpikeParallelism.
+    env.getStream() << "if (postSpikeSub < " << parallelism << ")";
     {
-        CodeStream::Scope b(env.getStream());
-        env.getStream() << "const unsigned int numSpikesInBlock = (r == numSpikeBlocks - 1) ? ((numSpikes - 1) % " << getKernelBlockSize(KernelPostsynapticUpdate) << ") + 1 : " << getKernelBlockSize(KernelPostsynapticUpdate) << ";" << std::endl;
-
-        env.getStream() << "if (" << getThreadID() << " < numSpikesInBlock)";
+        CodeStream::Scope bSub(env.getStream());
+        env.getStream() << "// loop through this thread's share of the incoming spikes for learning" << std::endl;
+        env.getStream() << "for (unsigned int j = postSpikeSub; j < numSpikes; j += " << parallelism << ")";
         {
             CodeStream::Scope b(env.getStream());
-            const std::string index = "(r * " + std::to_string(getKernelBlockSize(KernelPostsynapticUpdate)) + ") + " + getThreadID();
-            env.printLine("const unsigned int spk = $(_trg_spk" + eventSuffix + ")[" + sg.getPostVarIndex(delay, batchSize, VarAccessDim::BATCH | VarAccessDim::ELEMENT, index) + "];");
-            env.getStream() << "shSpk[" << getThreadID() << "] = spk;" << std::endl;
 
-            if(sg.getArchetype().getMatrixType() & SynapseMatrixConnectivity::SPARSE) {
-                env.printLine("$(_sh_col_length)[" + getThreadID() + "] = $(_col_length)[spk];");
+            // The spike queue holds a few tens of entries and every thread of a warp reads the same
+            // one, so these stay in cache; caching them in shared memory (and the barrier that
+            // needed) buys nothing once the spike loop is no longer walked by every thread.
+            // Declared on the outer environment so it precedes the initialisers below, which the
+            // nested environment emits where the variables they define are first used.
+            env.printLine("const unsigned int postSpk = $(_trg_spk" + eventSuffix + ")["
+                          + sg.getPostVarIndex(delay, batchSize, VarAccessDim::BATCH | VarAccessDim::ELEMENT, "j") + "];");
+
+            EnvironmentGroupMergedField<PostsynapticUpdateGroupMerged> synEnv(env, sg);
+
+            if (sg.getArchetype().getMatrixType() & SynapseMatrixConnectivity::SPARSE) {
+                synEnv.print("if (postIdCol < $(_col_length)[postSpk])");
+                synEnv.getStream() << CodeStream::OB(1540);
+
+                synEnv.add(Type::Uint32.addConst(), "id_syn", "synAddress",
+                            {synEnv.addInitialiser("const unsigned int synAddress = $(_remap)[(postSpk * $(_col_stride)) + postIdCol];")});
+
+                // **OPTIMIZE** we can do a fast constant divide optimization here
+                synEnv.add(Type::Uint32.addConst(), "id_pre", "idPre",
+                            {synEnv.addInitialiser("const unsigned int idPre = $(id_syn) / $(_row_stride);")});
             }
-        }
+            else {
+                synEnv.print("if (postIdCol < $(num_pre))");
+                synEnv.getStream() << CodeStream::OB(1540);
 
-        genSharedMemBarrier(env.getStream());
-        env.getStream() << "// only work on existing neurons" << std::endl;
-        env.print("if ($(id) < $(_col_stride))");
-        {
-            CodeStream::Scope b(env.getStream());
-            env.getStream() << "// loop through all incoming spikes for learning" << std::endl;
-            env.getStream() << "for (unsigned int j = 0; j < numSpikesInBlock; j++)";
-            {
-                CodeStream::Scope b(env.getStream());
+                synEnv.add(Type::Uint32.addConst(), "id_syn", "synAddress",
+                            {synEnv.addInitialiser("const unsigned int synAddress = (postIdCol * $(num_post)) + postSpk;")});
 
-                EnvironmentGroupMergedField<PostsynapticUpdateGroupMerged> synEnv(env, sg);
-
-                if (sg.getArchetype().getMatrixType() & SynapseMatrixConnectivity::SPARSE) {
-                    synEnv.print("if ($(id) < $(_sh_col_length)[j])");
-                    synEnv.getStream() << CodeStream::OB(1540);
-
-                    synEnv.add(Type::Uint32.addConst(), "id_syn", "synAddress",
-                                {synEnv.addInitialiser("const unsigned int synAddress = $(_remap)[($(_sh_spk)[j] * $(_col_stride)) + $(id)];")});
-
-                    // **OPTIMIZE** we can do a fast constant divide optimization here
-                    synEnv.add(Type::Uint32.addConst(), "id_pre", "idPre",
-                                {synEnv.addInitialiser("const unsigned int idPre = $(id_syn) / $(_row_stride);")});
-                }
-                else {
-                    synEnv.add(Type::Uint32.addConst(), "id_syn", "synAddress",
-                                {synEnv.addInitialiser("const unsigned int synAddress = ($(id) * $(num_post)) + $(_sh_spk)[j];")});
-
-                    synEnv.add(Type::Uint32.addConst(), "id_pre", "$(id)");
-                }
-
-                synEnv.add(Type::Uint32.addConst(), "id_post", "$(_sh_spk)[j]");
-
-                synEnv.add(Type::getAddToPrePost(sg.getScalarType()), "addToPre", 
-                           getAtomic(sg.getScalarType()) + "(&$(_out_pre)[" + sg.getPreISynIndex(batchSize, "$(id_pre)") + "], $(0))");
-
-                if(trueSpike) {
-                    sg.generateSpikeUpdate(*this, synEnv, batchSize, dt);
-                }
-                else {
-                    sg.generateSpikeEventUpdate(*this, synEnv, batchSize, dt);
-                }
-
-                if (sg.getArchetype().getMatrixType() & SynapseMatrixConnectivity::SPARSE) {
-                    synEnv.getStream() << CodeStream::CB(1540);
-                }
+                synEnv.add(Type::Uint32.addConst(), "id_pre", "postIdCol");
             }
+
+            synEnv.add(Type::Uint32.addConst(), "id_post", "postSpk");
+
+            synEnv.add(Type::getAddToPrePost(sg.getScalarType()), "addToPre",
+                       getAtomic(sg.getScalarType()) + "(&$(_out_pre)[" + sg.getPreISynIndex(batchSize, "$(id_pre)") + "], $(0))");
+
+            if(trueSpike) {
+                sg.generateSpikeUpdate(*this, synEnv, batchSize, dt);
+            }
+            else {
+                sg.generateSpikeEventUpdate(*this, synEnv, batchSize, dt);
+            }
+
+            synEnv.getStream() << CodeStream::CB(1540);
         }
     }
 }
